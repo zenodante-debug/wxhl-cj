@@ -7,8 +7,8 @@
 export interface RollRecord {
   标签: string;
   表达式: string;
-  /** 骰面原始值 */
-  骰值: number;
+  /** 骰面原始值; 未掷骰的记录（关闭/新手规则）用 '—', 标签记录用标签 id（如 `3-4`） */
+  骰值: number | string;
   /** 按规则区间映射出的文字, 无映射时为 '' */
   映射: string;
 }
@@ -176,9 +176,23 @@ export interface BuildRoll {
   副模块骰: number;
   IP热度: string;
   IP热度骰: number;
-  时间限制天: number;
+  /** 时间限制天数; `null` = 该模块被关闭（无时间限制） */
+  时间限制天: number | null;
   是新手副本: boolean;
   是日常副本: boolean;
+  /** ===== 以下字段仅带标签版（tagged）与规则开关产生, 旧记录没有 ===== */
+  /** 来源地域（tagged 的 D12 骰） */
+  来源地域?: string;
+  /** 特色副标签（tagged, 30% 概率触发; 未触发为空串） */
+  副标签?: string;
+  副标签骰?: number | string;
+  /** 标签 id（如 `3-4`）, 自选互斥校验用 */
+  主标签编号?: string;
+  副标签编号?: string;
+  /** 本记录按哪一版规则生成 */
+  规则版本?: 'legacy' | 'tagged';
+  /** 掷骰时的模块开关快照 */
+  模块开关?: Record<string, boolean>;
 }
 
 /** 汉字数字 → 阿拉伯数字。含中文大写（壹贰叁肆伍）与口语/繁体「两」「兩」 */

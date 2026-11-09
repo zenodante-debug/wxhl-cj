@@ -22,7 +22,6 @@ import {
   buildBattleIntroMessage,
 } from './workshop';
 import {
-  rollBuild,
   rollRewards,
   rollDie,
   归一位阶,
@@ -32,12 +31,22 @@ import {
   type RewardSet,
   type RollRecord,
 } from './dice';
+import {
+  applyTaggedOverrides,
+  dungeonRuleConfigFromRecord,
+  normalizeDungeonRuleConfig,
+  rollBuildWithRules,
+  type DungeonRuleConfig,
+  type DungeonRuleFieldKey,
+  type TaggedOverrides,
+} from './dungeonTagged';
 import { 基准等级, 生机评估 } from './crTable';
 import {
   DungeonGenResultSchema,
   assemblePanelText,
   mapToVariables,
   点名缺席者,
+  剥离成就前缀,
   type DungeonGenResult,
   type PlayerBrief,
 } from './dungeonRules';
@@ -2403,6 +2412,66 @@ ${lines.join('\n')}
 
 export const useDungeonGenStore = defineStore('dungeonGen', () => {
   const rolledDungeons = ref<RolledDungeon[]>(loadRolledDungeons());
+
+  // ================================================================
+  // 副本生成规则偏好（legacy / tagged + 模块开关）
+  // v9 口径: 偏好跟聊天走（localStorage, 键含聊天 id）, 不进全局 settings ——
+  // 不同角色卡聊天可以有各自的世界观规则; 掷骰时快照进条目（build.规则版本/模块开关）。
+  // ================================================================
+  const dungeonRuleConfig = ref<DungeonRuleConfig>(normalizeDungeonRuleConfig(undefined));
+  /** 当前已加载偏好的聊天 id; 换聊天后下次 refresh 才重读 */
+  let 规则偏好已载入聊天: string | null = null;
+
+  function 当前聊天id(): string {
+    try {
+      if (typeof SillyTavern !== 'undefined') return SillyTavern.getCurrentChatId() || '';
+    } catch (_) {}
+    return '';
+  }
+
+  function 规则偏好键(聊天id: string): string {
+    return 'wxhl003_dungeon_rules_v1:' + encodeURIComponent(聊天id);
+  }
+
+  /** 换聊天时从 localStorage 重读规则偏好; 同聊天重复调用无副作用 */
+  function refreshDungeonRuleConfig(): void {
+    const chat = 当前聊天id();
+    if (chat === 规则偏好已载入聊天) return;
+    规则偏好已载入聊天 = chat;
+    let raw: unknown = null;
+    try {
+      if (chat) raw = JSON.parse(localStorage.getItem(规则偏好键(chat)) || 'null');
+    } catch (_) {}
+    dungeonRuleConfig.value = normalizeDungeonRuleConfig(raw);
+  }
+
+  function 保存DungeonRuleConfig(): void {
+    const chat = 当前聊天id();
+    if (!chat || chat !== 规则偏好已载入聊天) return;
+    try {
+      localStorage.setItem(规则偏好键(chat), JSON.stringify(dungeonRuleConfig.value));
+    } catch (_) {}
+  }
+
+  /** 切换 legacy ⇄ tagged（下一次掷骰生效; 已有条目保留其掷骰时的规则快照） */
+  function toggleDungeonRuleMode(): void {
+    refreshDungeonRuleConfig();
+    dungeonRuleConfig.value = {
+      ...dungeonRuleConfig.value,
+      mode: dungeonRuleConfig.value.mode === 'tagged' ? 'legacy' : 'tagged',
+    };
+    保存DungeonRuleConfig();
+  }
+
+  /** 开关一个生成模块（副标签依附核心特色标签, 关闭主标签时副标签一并失效） */
+  function toggleDungeonRuleModule(key: DungeonRuleFieldKey): void {
+    refreshDungeonRuleConfig();
+    dungeonRuleConfig.value = {
+      ...dungeonRuleConfig.value,
+      enabled: { ...dungeonRuleConfig.value.enabled, [key]: dungeonRuleConfig.value.enabled[key] === false },
+    };
+    保存DungeonRuleConfig();
+  }
   const rolling = ref(false);
   const generating = ref(false);
   const writing = ref(false);
@@ -2513,7 +2582,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     selectedId.value = null;
     try {
       const { 副本周期, player } = readPlayerBrief();
-      const { build, records: buildRecords } = rollBuild(副本周期, player.阶位);
+      refreshDungeonRuleConfig();
+      const { build, records: buildRecords } = rollBuildWithRules(副本周期, player.阶位, dungeonRuleConfig.value);
       const { rewards, records: rewardRecords } = rollRewards();
       const maxId = rolledDungeons.value.reduce((m, d) => Math.max(m, d.id), 0);
       const entry: RolledDungeon = {
@@ -2558,8 +2628,12 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     selectedId.value = null;
     try {
       const { 副本周期, player } = readPlayerBrief();
-      const rolled = rollBuild(副本周期, player.阶位);
-      const { build, records: buildRecords } = applyBuildOverrides(rolled.build, rolled.records, overrides);
+      refreshDungeonRuleConfig();
+      const rolled = rollBuildWithRules(副本周期, player.阶位, dungeonRuleConfig.value);
+      const { build, records: buildRecords } =
+        dungeonRuleConfig.value.mode === 'tagged'
+          ? applyTaggedOverrides(rolled.build, rolled.records, overrides as TaggedOverrides)
+          : applyBuildOverrides(rolled.build, rolled.records, overrides);
       const { rewards, records: rewardRecords } = rollRewards();
       const maxId = rolledDungeons.value.reduce((m, d) => Math.max(m, d.id), 0);
       const entry: RolledDungeon = {
@@ -2645,6 +2719,9 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
           同人契约者: { 开关: entry.同人开关 ?? false, 性别: entry.同人性别 ?? '不限' },
           动态事件段,
           晋升试炼: player.晋升试炼,
+          // 规则版本取**条目掷骰时**的快照（build.规则版本/模块开关）, 不看界面当前设置 ——
+          // 与同人/事件开关同款: 条目一旦掷出, 生成必须按它自己的规则版本走。
+          规则配置: dungeonRuleConfigFromRecord(entry),
         },
       );
       const raw = await aiGenerate(cfg, prompt, {
@@ -2652,6 +2729,12 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         value: JSON.parse(JSON.stringify(z.toJSONSchema(DungeonGenResultSchema, { io: 'input' }))),
       });
       const parsed = DungeonGenResultSchema.parse(extractJSON(raw));
+      // 成就名/难度里 AI 常把「★ 探索级」再写一遍 —— 落库前统一剥离, 面板与存档同源
+      parsed.副本成就 = parsed.副本成就.map(a => ({
+        ...a,
+        名称: 剥离成就前缀(a.名称),
+        难度: 剥离成就前缀(a.难度),
+      }));
       // 软校验: 事件点名的人必须在名单里。**只报警、不阻断**（照本项目「宁可难看也不圆上」的口径）。
       // **先排除契约者本人** —— 他既不在「其他契约者」也不在「固有角色」里, 而事件正文常用
       // 「{{user}}」指代他, AI 偶尔会把他列进「事件点名角色」。那是**误报**:
@@ -3116,6 +3199,10 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     doRoll,
     doCustomRoll,
     generate,
+    dungeonRuleConfig,
+    refreshDungeonRuleConfig,
+    toggleDungeonRuleMode,
+    toggleDungeonRuleModule,
     reroll,
     writeToSave,
     fillInput,

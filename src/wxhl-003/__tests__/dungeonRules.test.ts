@@ -8,6 +8,7 @@ import {
   assemblePanelText,
   mapToVariables,
   clamp固有角色等级,
+  剥离成就前缀,
   type DungeonGenResult,
 } from '../dungeonRules';
 import { buildEnemyPrompt } from '../dungeonGen';
@@ -353,5 +354,22 @@ describe('点名缺席者', () => {
 
   it('事件点名角色缺省（AI 没回）→ 缺席名单为空, 不误报', () => {
     expect(点名缺席者(最小结果())).toEqual([]);
+  });
+});
+
+describe('剥离成就前缀（R1b, 移植自 v9）', () => {
+  it('剥掉 ★ 与档位名及其分隔符', () => {
+    expect(剥离成就前缀('★ 探索级：顺路可完成的环境交互')).toBe('顺路可完成的环境交互');
+    expect(剥离成就前缀('【★★★ 破局级】改变局部战局')).toBe('改变局部战局');
+    expect(剥离成就前缀('世界天花板 · 逆转世界底层规则')).toBe('逆转世界底层规则');
+    expect(剥离成就前缀('⭐⭐ 挑战级｜需特定规划')).toBe('需特定规划');
+  });
+  it('多重前缀循环剥离', () => {
+    expect(剥离成就前缀('★ 探索级 ★ 挑战级：真正的名字')).toBe('真正的名字');
+  });
+  it('普通文本原样保留', () => {
+    expect(剥离成就前缀('顺路可完成的环境交互')).toBe('顺路可完成的环境交互');
+    expect(剥离成就前缀('里番向')).toBe('里番向');
+    expect(剥离成就前缀('')).toBe('');
   });
 });

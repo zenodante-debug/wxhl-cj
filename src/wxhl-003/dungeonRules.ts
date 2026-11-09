@@ -1,6 +1,7 @@
 import type { BuildRoll, RewardRoll, RewardSet } from './dice';
 import { composeRewardText, 归一位阶, 晋升奖励前缀 } from './dice';
 import { 基准等级 } from './crTable';
+import { dungeonRuleTimeText } from './dungeonTagged';
 
 // ================================================================
 // 副本生成 · AI 输出校验与变量映射
@@ -16,6 +17,24 @@ const 成就档位 = [
   '★★★★★ 传说级',
   '★★★★★★ 世界天花板',
 ] as const;
+
+/**
+ * 剥离成就名/难度前 AI 重复写上的 ★ 与档位名（移植自 v9 `__wxhlAchievementText`）。
+ *
+ * 规则原文与 prompt 都明令「难度字段只填达成难度描述」, 但 AI 仍会把 `★ 探索级` 带进名称或
+ * 难度里, 拼面板时就变成「★ 探索级 · ★ 探索级」这类叠字。这里循环剥离前缀直到稳定;
+ * 普通文本原样返回, 绝不误伤正文中间的字。
+ */
+export function 剥离成就前缀(值: unknown): string {
+  let text = String(值 ?? '').trim();
+  const 前缀 =
+    /^(?:[★☆⭐]+[\s_：:·•|｜、。．—–-]*|[【[（(]\s*(?:[★☆⭐]+\s*)?(?:探索级|挑战级|破局级|史诗级|传说级|世界天花板)\s*[】\]）)][\s_：:·•|｜、。．—–-]*|(?:探索级|挑战级|破局级|史诗级|传说级|世界天花板)(?=$|[\s★☆⭐_：:·•|｜、。．—–-])[\s_：:·•|｜、。．—–-]*)/u;
+  for (;;) {
+    const next = text.replace(前缀, '').trimStart();
+    if (next === text) return text;
+    text = next;
+  }
+}
 
 /** 固有角色位阶枚举（用户的 schema 里 `位阶` 是自由字符串，此处收紧为固定集合） */
 export const 固有角色位阶枚举 = ['凡人极限', '一阶', '二阶', '三阶', '四阶', '五阶', '超脱'] as const;
@@ -157,7 +176,7 @@ export function mapToVariables(
     副本来源: result.副本来源,
     副本类型: build.副本类型,
     // 时间限制是已锁定的骰值 (1d12+2), 不从 AI 结果取, 否则 AI 的措辞会让它与骰值不一致
-    时间限制: `${build.时间限制天}天`,
+    时间限制: dungeonRuleTimeText(build),
     // 规则 §四: 以契约者进本时的当前等级为基准 —— 再叠上 CR 档的基准等级偏移（+0/+2/+4/+8/+16/+32）。
     // 偏移只算一次: 经 `crTable.基准等级`, 与 `store.generateEnemies` 传给 `buildEnemyPrompt` 的
     // 是**同一个函数**（写进存档的基准等级与敌人实际等级因此不可能漂移）。
@@ -195,9 +214,10 @@ export function mapToVariables(
 
   const 副本成就: Record<string, unknown> = {};
   result.副本成就.forEach((a, i) => {
-    副本成就[a.名称] = {
+    // AI 偶尔把「★ 探索级」重复写进名称/难度 —— 剥离后再落档, 避免面板叠字
+    副本成就[剥离成就前缀(a.名称)] = {
       说明: a.说明,
-      难度: `${成就档位[i]} · ${a.难度}`,
+      难度: `${成就档位[i]} · ${剥离成就前缀(a.难度)}`,
       奖励: composeRewardText(rewards.成就[i], a.物品名),
       状态: '未达成',
     };
@@ -255,7 +275,7 @@ export function assemblePanelText(
   L.push(`## 副本背景: ${result.副本背景}`);
   L.push(`## 副本来源: ${result.副本来源}`);
   L.push(`## 副本类型: 【${build.副本类型}】`);
-  L.push(`## 时间限制: ${build.时间限制天}天`);
+  L.push(`## 时间限制: ${dungeonRuleTimeText(build)}`);
   L.push('## 主线任务');
   L.push(`名称: ${result.主线任务.名称}`);
   L.push(`描述: ${result.主线任务.说明}`);
@@ -283,7 +303,7 @@ export function assemblePanelText(
   });
   L.push('## 副本成就奖励梯度');
   result.副本成就.forEach((a, i) => {
-    L.push(`${成就档位[i]}：${a.难度} | ${composeRewardText(rewards.成就[i], a.物品名)}`);
+    L.push(`${成就档位[i]}：${剥离成就前缀(a.难度)} | ${composeRewardText(rewards.成就[i], a.物品名)}`);
   });
   L.push('</副本世界事件和成就列表>');
   L.push('<副本人物生成>');

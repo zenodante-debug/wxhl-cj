@@ -7,6 +7,7 @@ import {
 } from './data';
 import type { BuildRoll, RollRecord } from './dice';
 import type { DungeonGenResult } from './dungeonRules';
+import { composeDungeonRulePrompt, dungeonRuleTimeText, type DungeonRuleConfig } from './dungeonTagged';
 
 // ================================================================
 // 副本生成 · Prompt 构造
@@ -51,6 +52,11 @@ export function buildDungeonPrompt(
     动态事件段?: string;
     /** 是否触发晋升试炼（等级满了当前位阶上限） */
     晋升试炼?: boolean;
+    /**
+     * 本次记录使用的副本生成规则配置（legacy 全开时 prompt 与移植前逐字相同;
+     * tagged 或有关闭模块时, 由 `composeDungeonRulePrompt` 替换规则正文与锁定骰值段）。
+     */
+    规则配置?: DungeonRuleConfig;
   },
 ): string {
   const 动态事件段 = 附加?.动态事件段 ?? '';
@@ -122,7 +128,7 @@ ${
 - 主线与晋升支线的关系：主线成功但晋升支线未完成 = 晋升失败（**无惩罚**）；主线失败 = 抹杀。
 `
     : '';
-  return `${DUNGEON_GENERATION_RULES}
+  const 基础Prompt = `${DUNGEON_GENERATION_RULES}
 ${世界观锚定}${队友锚定}${队友来源锚定}${同人段}
 ============ 本次掷骰已锁定, 严禁改动 ============
 以下骰值由系统用密码学随机数掷定, 已经锁定。你**严禁**改动、重掷、忽略、四舍五入或自行编造任何数值。
@@ -233,6 +239,8 @@ ${worldbookText ? '\n============ 世界观参考 ============\n' + worldbookTex
 - 「事件点名角色」只填**本次生效的动态事件强制要求在场**的人物**真名**（逐字，与事件正文一致）。
   **绝对不要把契约者本人（{{user}}）列进去** —— 他必然在场，写进去会被系统判成「点名了缺席者」。
   没有事件、或事件没点名任何具体人物时，填空数组 \`[]\`。`;
+  // legacy 全开: 原样返回; tagged / 有关闭模块: 按规则版本重写规则正文与锁定骰值段
+  return 附加?.规则配置 ? composeDungeonRulePrompt(基础Prompt, build, records, 附加.规则配置) : 基础Prompt;
 }
 
 /** 玩家视角的「进入副本」提示词, 填入酒馆输入框（只填入不发送） */
@@ -250,7 +258,7 @@ export function buildEnterPrompt(result: DungeonGenResult, build: BuildRoll): st
 4. 与我同时降临的 ${队友} 名其他契约者，以及他们在我视野内的样子
 5. 出现在我视野内的固有角色
 
-副本类型是【${build.副本类型}】，副模块是【${build.副模块}】，时间限制 ${build.时间限制天} 天。`;
+副本类型是【${build.副本类型}】，副模块是【${build.副模块}】，时间限制 ${dungeonRuleTimeText(build)}。`;
 }
 
 // ================================================================

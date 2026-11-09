@@ -1579,6 +1579,13 @@
               </button>
             </div>
 
+            <div class="roll-rule-control">
+              <button class="roll-mode-tab" @click="onToggleRuleMode">
+                生成规则：{{ dungeonGenStore.dungeonRuleConfig.mode === 'tagged' ? '新版·带标签' : '旧版' }} ⇄
+              </button>
+              <div class="set-hint">切换规则或关闭模块后，下一次掷骰生效；已有记录保留其掷骰时的规则版本。</div>
+            </div>
+
             <div v-if="rollMode === 'custom'" class="custom-panel">
               <div class="cp-field">
                 <span class="cp-label">世界观名</span>
@@ -1607,7 +1614,7 @@
                   maxlength="60"
                 />
               </div>
-              <div v-for="opt in CUSTOM_OPTIONS" :key="opt.key" class="cp-field">
+              <div v-for="opt in customOptions" :key="opt.key" class="cp-field">
                 <span class="cp-label">{{ opt.label }}</span>
                 <select v-model="customPicks[opt.key]" class="cp-select">
                   <option value="">🎲 随机</option>
@@ -1652,11 +1659,29 @@
             <template v-if="dungeonGenStore.current">
               <div class="roll-section">
                 <div class="roll-section-title">世界底色与局势</div>
+                <div v-if="ruleConfigChanged" class="set-hint set-hint-inset">
+                  下方骰值属于{{ currentRuleModeLabel }}记录；请重新掷骰应用当前设置。
+                </div>
                 <div v-for="r in dungeonGenStore.current.buildRecords" :key="r.标签" class="roll-row">
-                  <span class="roll-label">{{ r.标签 }}</span>
+                  <span class="roll-label">
+                    <button
+                      v-if="ruleFieldKeyOf(r.标签)"
+                      class="roll-rule-toggle"
+                      :class="{ off: !ruleFieldEnabled(r.标签) }"
+                      :disabled="dungeonGenStore.rolling || dungeonGenStore.generating"
+                      :title="ruleFieldEnabled(r.标签) ? '点击关闭该模块' : '点击启用该模块'"
+                      @click="onToggleRuleModule(r.标签)"
+                    >
+                      {{ ruleFieldEnabled(r.标签) ? '开' : '关' }}
+                    </button>
+                    {{ r.标签 }}
+                  </span>
                   <span class="roll-expr">{{ r.表达式 }}</span>
                   <span class="roll-value">{{ r.骰值 }}</span>
                   <span class="roll-map">{{ r.映射 }}</span>
+                </div>
+                <div v-if="dungeonGenStore.current.build.副本类型被日常规则覆盖" class="set-hint set-hint-inset">
+                  日常副本调和规则已强制覆盖原副本类型为【和平】
                 </div>
                 <div v-if="dungeonGenStore.current.customWorld" class="cp-world-badge">
                   指定世界观：《{{ dungeonGenStore.current.customWorld }}》
@@ -1686,7 +1711,7 @@
                 </div>
                 <div class="dc-meta">{{ dungeonGenStore.current.result.副本来源 }}</div>
                 <div class="dc-meta">
-                  【{{ dungeonGenStore.current.build.副本类型 }}】 · {{ dungeonGenStore.current.build.时间限制天 }}天 ·
+                  【{{ dungeonGenStore.current.build.副本类型 }}】 · {{ dungeonRuleTimeText(dungeonGenStore.current.build) }} ·
                   基准等级 Lv.{{ playerLevel }}
                 </div>
                 <div class="dc-bg">{{ dungeonGenStore.current.result.副本背景 }}</div>
@@ -2431,14 +2456,17 @@ import CraftingView from './crafting/CraftingView.vue';
 import {
   isNewbieDungeon,
   归一位阶,
-  GENRES,
-  ERAS,
-  FEATURE_TAGS,
-  SUB_MODULES,
-  MEDIA_SOURCES,
   type BuildOverrides,
 } from './dice';
 import { clamp固有角色等级 } from './dungeonRules';
+import {
+  dungeonRuleConfigFromRecord,
+  dungeonRuleCustomFields,
+  dungeonRuleEnabled,
+  dungeonRuleTimeText,
+  normalizeDungeonRuleConfig,
+  type DungeonRuleFieldKey,
+} from './dungeonTagged';
 import { mountStatusbar } from './statusbar/core';
 import { canUseHubFacility, HUB_GATE_HINT } from './hubGate';
 import { pickExchangeApi } from './exchangeBridge';
@@ -2788,17 +2816,68 @@ const customPicks = ref<Record<string, string>>({
   队友标签: '',
   副模块: '',
 });
-const CUSTOM_OPTIONS = [
-  { key: '媒介来源', label: '媒介来源', values: MEDIA_SOURCES },
-  { key: '题材大类', label: '题材大类', values: GENRES },
-  { key: '时代背景', label: '时代背景', values: ERAS },
-  { key: '核心特色标签', label: '特色标签', values: FEATURE_TAGS },
-  // 队友标签是独立于核心特色标签的第二颗 1d50（圈定 IP 队友来源范围）, 故单列一项。
-  // 它的覆盖分支（含 markRecordSelfPick）在 dice.ts 里早已就绪 —— 少了这个下拉, 那条路径
-  // 在产品里没有任何入口, 从 UI 侧看就是死代码。
-  { key: '队友标签', label: '队友标签', values: FEATURE_TAGS },
-  { key: '副模块', label: '副模块', values: SUB_MODULES },
-] as const;
+/**
+ * 自选下拉: 字段与取值随规则版本变化。
+ * tagged 多了来源地域/副标签, 题材/媒介/标签用新版骰表; legacy 与移植前完全一致。
+ */
+const customOptions = computed(() =>
+  dungeonRuleCustomFields(dungeonGenStore.dungeonRuleConfig).map(f => ({
+    key: f.key,
+    label: f.key === '核心特色标签' ? '特色标签' : f.label,
+    values: f.values!,
+  })),
+);
+
+/** 掷骰记录标签 → 模块开关字段键（记录标签与字段键同名的居多, 「特色副标签」是唯一例外） */
+const 规则记录标签到字段键: Record<string, DungeonRuleFieldKey> = {
+  副本类型: '副本类型',
+  媒介来源: '媒介来源',
+  题材大类: '题材大类',
+  时代背景: '时代背景',
+  来源地域: '来源地域',
+  核心特色标签: '核心特色标签',
+  特色副标签: '副标签',
+  队友标签: '队友标签',
+  副模块: '副模块',
+  IP热度: 'IP热度',
+  时间限制: '时间限制',
+};
+
+function ruleFieldKeyOf(标签: string): DungeonRuleFieldKey | null {
+  return 规则记录标签到字段键[标签] ?? null;
+}
+
+function ruleFieldEnabled(标签: string): boolean {
+  const key = ruleFieldKeyOf(标签);
+  return key ? dungeonRuleEnabled(dungeonGenStore.dungeonRuleConfig, key) : true;
+}
+
+function onToggleRuleMode() {
+  dungeonGenStore.toggleDungeonRuleMode();
+}
+
+function onToggleRuleModule(标签: string) {
+  const key = ruleFieldKeyOf(标签);
+  if (key) dungeonGenStore.toggleDungeonRuleModule(key);
+}
+
+/** 当前条目的规则版本与界面当前设置是否不一致（不一致时提示重新掷骰） */
+const ruleConfigChanged = computed(() => {
+  const cur = dungeonGenStore.current;
+  if (!cur) return false;
+  return (
+    JSON.stringify(dungeonRuleConfigFromRecord(cur)) !==
+    JSON.stringify(normalizeDungeonRuleConfig(dungeonGenStore.dungeonRuleConfig))
+  );
+});
+
+const currentRuleModeLabel = computed(() =>
+  dungeonGenStore.current
+    ? dungeonRuleConfigFromRecord(dungeonGenStore.current).mode === 'tagged'
+      ? '新规则'
+      : '旧规则'
+    : '',
+);
 
 /**
  * 把面板开关同步成「当前条目的事实」。
@@ -2826,9 +2905,9 @@ function onRollClick() {
     return;
   }
   const overrides: BuildOverrides = {};
-  for (const o of CUSTOM_OPTIONS) {
+  for (const o of customOptions.value) {
     const v = customPicks.value[o.key];
-    if (v) overrides[o.key] = v;
+    if (v) overrides[o.key as keyof BuildOverrides] = v;
   }
   dungeonGenStore.doCustomRoll(
     overrides, customWorld.value, customMateWorld.value, customMateNames.value, 同人, eventEnabled.value,
@@ -6081,6 +6160,36 @@ onUnmounted(() => {
   background: rgba(120, 80, 40, 0.18);
   font-size: 11px;
   font-weight: 700;
+}
+.roll-rule-control {
+  margin: 8px 0 10px;
+}
+.roll-rule-control .roll-mode-tab {
+  width: 100%;
+  color: #d6bd82;
+  border-color: #8d784f;
+}
+.roll-rule-toggle {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  color: #d8c9a8;
+  background: rgba(112, 69, 160, 0.35);
+  border: 1px solid #aa8bd3;
+  border-radius: 4px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.roll-rule-toggle.off {
+  color: #a49a8a;
+  background: rgba(48, 41, 31, 0.7);
+  border-color: #6f6657;
+}
+.roll-rule-toggle:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .roll-row {
   display: grid;
