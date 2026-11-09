@@ -572,6 +572,10 @@ export function normalizeEnemyEquipment(值: unknown, 角色名?: string): Recor
       continue;
     }
     if (!是普通对象(条目)) throw 装备错误(角色名, 槽, '必须是完整装备对象；只兼容明确的空槽文本“无”');
+    // 补齐缺失字段 —— 镜像主卡 装备槽Schema 的 prefault 行为:
+    // AI 经常漏写 数量/强化等级/穿戴门槛 等字段, 严格必填会把大量合法生成拒之门外;
+    // 缺的按空槽默认补, 已有值一字不动（类型写错仍会响亮拒绝）
+    条目 = { ...空装备槽(), ...条目 };
     if (条目.名称 === '无') {
       for (const [键, 期望] of Object.entries(空槽值)) {
         if (!(键 in 条目)) continue;
@@ -581,7 +585,6 @@ export function normalizeEnemyEquipment(值: unknown, 角色名?: string): Recor
           throw 装备错误(角色名, 槽, '名称为“无”但仍有非空装备数据，请核对，系统不会清空这些内容');
         }
       }
-      条目 = { ...空装备槽(), ...条目 };
     }
     const 解析 = 装备槽Schema.safeParse(条目);
     if (!解析.success) {

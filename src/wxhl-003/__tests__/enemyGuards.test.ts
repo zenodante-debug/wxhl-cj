@@ -108,6 +108,28 @@ describe('normalizeEnemyEquipment（生成阶段的七槽归一）', () => {
     expect(装.主武器).not.toBe(武器); // 返回深拷贝, 不共享引用
   });
 
+  it('缺少数值/文本字段的装备 → 按主卡 prefault 补齐并通过（DS 常漏写 数量/强化等级/穿戴门槛）', () => {
+    const 残 = {
+      名称: '残响匕首', 类型: '武器', 品质: '蓝色', 阶位: '二阶', 伤害骰: '1d6', 倍率: 1.2,
+      主属性: 'AGI', 效果: {}, 描述: '一把薄刃',
+      // 缺: 穿戴门槛 / 强化等级 / 副属性 / 主属性加成 / 副属性加成 / 装备防御 / 装备闪避 / 负重 / 数量
+    };
+    const 装 = normalizeEnemyEquipment({ 主武器: 残 }) as any;
+    expect(装.主武器.数量).toBe(1);
+    expect(装.主武器.强化等级).toBe(0);
+    expect(装.主武器.穿戴门槛).toBe('无');
+  });
+
+  it('名称缺失但带数据 → 补齐后视为「无」带数据, 响亮拒绝', () => {
+    const 无名 = { 类型: '武器', 品质: '蓝色', 阶位: '二阶', 伤害骰: '1d6' };
+    expect(() => normalizeEnemyEquipment({ 主武器: 无名 })).toThrow(/名称为“无”但仍有非空装备数据/);
+  });
+
+  it('字段类型错误仍拒绝（补齐不改变已有值）', () => {
+    const 坏 = { 名称: '匕首', 类型: '武器', 品质: '蓝色', 阶位: '二阶', 数量: 'abc' };
+    expect(() => normalizeEnemyEquipment({ 主武器: 坏 })).toThrow(/数量/);
+  });
+
   it('错误信息带角色名与槽位名', () => {
     expect(() => normalizeEnemyEquipment({ 头部: 5 }, '腐化游民')).toThrow(/腐化游民 → 装备 → 头部/);
   });
