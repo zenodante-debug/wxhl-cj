@@ -17,12 +17,76 @@ import { 位阶修正值系数, 位阶属性软上限, 位阶档位, 位阶等�
 import { editSpan, editText, escapeAttr } from './editable';
 import { canUseHubFacility, HUB_GATE_HINT } from '../hubGate';
 import { joinPath, renderCareerSection, renderResourceTree, renderSpecialStatusList } from './render';
+import { STATUS_NAV_ATTRIBUTES, STATUS_NAV_STORAGE_KEY, normalizeStatusbarNav, sanitizeTreePath } from './navigation';
 
-/** 挂载状态栏到 root 元素，返回卸载函数 */
-export function mountStatusbar(root: HTMLElement): () => void {
+/** 挂载状态栏到 root 元素，返回卸载函数（附带 pause/resume：收起时只暂停，展开时复用 DOM） */
+export function mountStatusbar(
+  root: HTMLElement,
+): (() => void) & { pause: () => void; resume: () => Promise<void> } {
   const $root = $(root).addClass('wxhl-sb');
   $root.html(template);
   const $c = $root.find('#container');
+
+  /* ==================== 导航记忆 + 渲染调度（v9 R5） ==================== */
+  /** 只保存界面导航, 不含任何角色数值 */
+  const nav = (() => {
+    try {
+      return normalizeStatusbarNav(JSON.parse(localStorage.getItem(STATUS_NAV_STORAGE_KEY) || 'null'));
+    } catch {
+      return normalizeStatusbarNav(undefined);
+    }
+  })();
+  let navMounted = true;
+  /** 收起时只暂停（停 rAF/停 MVU 监听）, 展开时复用 DOM 恢复 */
+  let navActive = true;
+  let navReady = false;
+  let navRenderFrame: number | null = null;
+  let navLastSignature = '';
+  let updateListener: EventOnReturn | undefined;
+
+  function saveNav(): void {
+    try {
+      const body = $c.find('#module-panel-body')[0];
+      if (body) nav.moduleScroll = body.scrollTop || 0;
+      localStorage.setItem(STATUS_NAV_STORAGE_KEY, JSON.stringify(nav));
+    } catch (_) {
+      /* localStorage 不可用时放弃持久化 */
+    }
+  }
+
+  function scheduleRender(): void {
+    if (!navMounted || !navActive || navRenderFrame !== null) return;
+    navRenderFrame = requestAnimationFrame(() => {
+      navRenderFrame = null;
+      if (navMounted && navActive) populateCharacterData();
+    });
+  }
+
+  /** 数据签名去重: 变量没变就不重绘（v9 用 [stat_data, UI 状态] 做签名） */
+  function renderIfChanged(vars: any): void {
+    let signature = '';
+    try {
+      signature = JSON.stringify(vars?.stat_data ?? null);
+    } catch (_) {
+      signature = '';
+    }
+    if (signature && signature === navLastSignature) return;
+    navLastSignature = signature;
+    scheduleRender();
+  }
+
+  function treePathOf(node: Element): string[] {
+    const names: string[] = [];
+    let item = node.closest('li');
+    const container = $c[0];
+    while (item && container && container.contains(item)) {
+      const entry = Array.from(item.children).find(child => child.classList.contains('tree-node'));
+      const name = entry?.querySelector('.node-name');
+      if (name) names.unshift(name.textContent || '');
+      item = item.parentElement?.closest('li') ?? null;
+    }
+    return names;
+  }
 
   /* ==================== UI折叠状态记忆（localStorage持久化） ==================== */
   /* 没什么人看的合并模块「回廊地图 · 职业树」：首次加载默认折叠（用户展开后会记住、不再强制） */
@@ -2485,6 +2549,98 @@ export function mountStatusbar(root: HTMLElement): () => void {
     return changed;
   }
 
+  /* ==================== MVU 监听 / 暂停恢复 / 导航恢复 ==================== */
+  function bindUpdateListener(): void {
+    try {
+      updateListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, async function (vars: any) {
+        if (!navMounted || !navActive) return;
+        try {
+          if (vars && vars.stat_data) {
+            if (recalcAllEntities(vars.stat_data)) {
+              await Mvu.replaceMvuData(vars, { type: 'message', message_id: 'latest' });
+            }
+          }
+        } catch (e) {
+          console.error('事件更新失败', e);
+        }
+        renderIfChanged(vars);
+      });
+    } catch (e) {
+      console.error('事件监听绑定失败', e);
+    }
+  }
+
+  /** 收起状态栏: 暂停渲染与监听, 把导航状态落盘（DOM 保留, 展开时复用） */
+  function pauseStatusbar(): void {
+    if (!navMounted || !navActive) return;
+    navActive = false;
+    if (navRenderFrame !== null) cancelAnimationFrame(navRenderFrame);
+    navRenderFrame = null;
+    saveNav();
+    updateListener?.stop();
+    updateListener = undefined;
+  }
+
+  /** 重新展开: 补一次最新变量的同步写回, 重绑监听并恢复上次的界面位置 */
+  function resumeStatusbar(): Promise<void> {
+    if (!navMounted || navActive) return Promise.resolve();
+    navActive = true;
+    if (!navReady) return Promise.resolve();
+    return errorCatched(async () => {
+      await waitGlobalInitialized('Mvu');
+      if (!navMounted || !navActive) return;
+      try {
+        const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+        if (data && data.stat_data && recalcAllEntities(data.stat_data)) {
+          await Mvu.replaceMvuData(data, { type: 'message', message_id: 'latest' });
+        }
+      } catch (error) {
+        console.error('重新打开状态栏时同步失败', error);
+      }
+      if (!navMounted || !navActive) return;
+      bindUpdateListener();
+      populateCharacterData();
+      restoreNav();
+    })();
+  }
+
+  /**
+   * 恢复上次的界面位置: 模块页签 / 属性详情 / 坐标浮层 / 职业树展开路径 / 面板滚动。
+   * 职业树分支若已不存在（转职树更新）→ 清掉路径, 保留模块页签。
+   */
+  function restoreNav(): void {
+    if (!navMounted || !navActive || !navReady) return;
+    if (nav.module) {
+      $c.find('.tab-content').removeClass('active');
+      $c.find('#' + nav.module).addClass('active');
+      $c.find('#module-panel-title').text(MODULE_TITLES[nav.module] || '---');
+      $c.find('#module-overlay').show();
+    } else {
+      $c.find('#module-overlay').hide();
+    }
+    attrViewing = nav.attribute;
+    $c.find('#attr-home').toggleClass('hidden', Boolean(attrViewing));
+    $c.find('#attr-detail-page').toggleClass('hidden', !attrViewing);
+    if (attrViewing) renderAttrDetail();
+    const coordinate = !nav.module && nav.coordinate;
+    $c.find('#coord-overlay').toggleClass('hidden', !coordinate);
+    $c.find('#scene-ceiling').toggleClass('coord-open', coordinate);
+    $c.find('#ceil-toggle').text(coordinate ? '坐标 ▴' : '坐标 ▾');
+    if (nav.module === 'tab-mapjob' && nav.treePath) {
+      const path = JSON.stringify(nav.treePath);
+      const node = Array.from($c[0]?.querySelectorAll('.tree-node[data-detail]') ?? []).find(
+        entry => JSON.stringify(treePathOf(entry)) === path,
+      );
+      if (node) $(node).trigger('click');
+      else {
+        nav.treePath = null;
+        saveNav();
+      }
+    }
+    const body = $c.find('#module-panel-body')[0];
+    if (body) body.scrollTop = nav.moduleScroll;
+  }
+
   /* ==================== 模块面板开合（门洞 → 覆盖面板） ==================== */
   const MODULE_TITLES: Record<string, string> = {
     'tab-power': '个 人 战 力 面 板',
@@ -2504,10 +2660,15 @@ export function mountStatusbar(root: HTMLElement): () => void {
     $c.find('#scene-ceiling').removeClass('coord-open');
     $c.find('#ceil-toggle').text('坐标 ▾');
     $c.find('#module-overlay').fadeIn(160);
+    nav.module = target;
+    nav.coordinate = false;
+    saveNav();
   }
 
   function closeModule() {
     $c.find('#module-overlay').fadeOut(160);
+    nav.module = null;
+    saveNav();
   }
 
   /* ==================== 属性加点（第六模块） ==================== */
@@ -2566,8 +2727,6 @@ export function mountStatusbar(root: HTMLElement): () => void {
     }
   }
 
-  let updateListener: EventOnReturn | undefined;
-
   async function init() {
     await waitGlobalInitialized('Mvu');
 
@@ -2582,24 +2741,13 @@ export function mountStatusbar(root: HTMLElement): () => void {
       console.error('初始化自动升级失败', e);
     }
 
-    try {
-      updateListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, async function (vars: any) {
-        try {
-          if (vars && vars.stat_data) {
-            if (recalcAllEntities(vars.stat_data)) {
-              await Mvu.replaceMvuData(vars, { type: 'message', message_id: 'latest' });
-            }
-          }
-        } catch (e) {
-          console.error('事件更新失败', e);
-        }
-        populateCharacterData();
-      });
-    } catch (e) {
-      console.error('事件监听绑定失败', e);
-    }
+    // MVU 监听统一走 mount 作用域的 bindUpdateListener（渲染经 rAF 合帧 + 数据签名去重）
+    bindUpdateListener();
 
     populateCharacterData();
+    // 恢复上次离开时的界面位置（模块页签 / 属性页 / 坐标 / 职业树 / 滚动）
+    navReady = true;
+    restoreNav();
 
     setTimeout(async () => {
       try {
@@ -2636,6 +2784,10 @@ export function mountStatusbar(root: HTMLElement): () => void {
     $c.on('click', '.attr-square', function (this: HTMLElement, e: JQuery.Event) {
       e.stopPropagation();
       attrViewing = String($(this).data('attr'));
+      nav.attribute = (STATUS_NAV_ATTRIBUTES as readonly string[]).includes(attrViewing)
+        ? (attrViewing as typeof nav.attribute)
+        : null;
+      saveNav();
       $c.find('#attr-home').addClass('hidden');
       $c.find('#attr-detail-page').removeClass('hidden');
       renderAttrDetail();
@@ -2643,6 +2795,8 @@ export function mountStatusbar(root: HTMLElement): () => void {
     $c.on('click', '#attr-back', function (this: HTMLElement, e: JQuery.Event) {
       e.stopPropagation();
       attrViewing = null;
+      nav.attribute = null;
+      saveNav();
       $c.find('#attr-detail-page').addClass('hidden');
       $c.find('#attr-home').removeClass('hidden');
     });
@@ -2711,6 +2865,9 @@ export function mountStatusbar(root: HTMLElement): () => void {
       e.stopPropagation();
       const detailStr = $(this).attr('data-detail');
       if (!detailStr) return;
+      // 记忆展开路径（只记真实存在的分支; 转职树更新后恢复时找不到会清掉）
+      nav.treePath = sanitizeTreePath(treePathOf(this));
+      saveNav();
       try {
         const detailData = JSON.parse(decodeURIComponent(detailStr));
         const nodeName = $(this).find('.node-name').text();
@@ -2800,6 +2957,8 @@ export function mountStatusbar(root: HTMLElement): () => void {
       $ov.toggleClass('hidden', !opening);
       $c.find('#scene-ceiling').toggleClass('coord-open', opening);
       $c.find('#ceil-toggle').text(opening ? '坐标 ▴' : '坐标 ▾');
+      nav.coordinate = opening;
+      saveNav();
     }
     $c.on('click', '#scene-ceiling', function (this: HTMLElement, e: JQuery.Event) {
       e.stopPropagation();
@@ -2948,11 +3107,16 @@ export function mountStatusbar(root: HTMLElement): () => void {
   errorCatched(init)();
   console.info('[wxhl-statusbar] 状态栏已挂载');
 
-  /* 卸载：注销 MVU 监听与全部委托事件，清空 DOM */
-  return () => {
-    updateListener?.stop();
+  /* 卸载：注销 MVU 监听与全部委托事件，清空 DOM。
+     收起（切页/最小化）只调 pause，DOM 与监听可被 resume 复用 —— 见 App.vue 的 statusbar 页签 */
+  const dispose = () => {
+    pauseStatusbar();
+    navMounted = false;
     $c.off();
     $root.empty().removeClass('wxhl-sb');
     console.info('[wxhl-statusbar] 状态栏已卸载');
   };
+  (dispose as any).pause = pauseStatusbar;
+  (dispose as any).resume = resumeStatusbar;
+  return dispose as (() => void) & { pause: () => void; resume: () => Promise<void> };
 }

@@ -2585,11 +2585,12 @@ const showBattleConfirm = ref(false);
 
 // ============ 状态栏页面（收进手机框内的 app 页，框体随之展开） ============
 const sbBodyRef = ref<HTMLElement | null>(null);
-let sbUnmount: (() => void) | null = null;
+type SbHandle = (() => void) & { pause?: () => void; resume?: () => Promise<void> };
+let sbUnmount: SbHandle | null = null;
 async function mountStatusbarPage() {
   await nextTick();
   if (sbBodyRef.value && !sbUnmount) {
-    sbUnmount = mountStatusbar(sbBodyRef.value);
+    sbUnmount = mountStatusbar(sbBodyRef.value) as SbHandle;
   }
 }
 function teardownStatusbar() {
@@ -2604,7 +2605,8 @@ function closeStatusbar() {
   teardownStatusbar();
   currentView.value = 'desktop';
 }
-// 状态栏核心是命令式挂载（非 Vue 渲染），离开页面或最小化手机时要卸载，回来时在原位重挂载
+// 状态栏核心是命令式挂载（非 Vue 渲染）。手机壳与页签都是 v-if，收起/切页会移除 DOM,
+// 因此这里仍走「卸载 → 原位重挂载」; 导航位置由 statusbar/navigation.ts 落盘, 重挂载时自动恢复。
 watch(currentView, v => {
   if (v !== 'statusbar') teardownStatusbar();
 });
