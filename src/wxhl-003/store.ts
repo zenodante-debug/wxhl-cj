@@ -2464,7 +2464,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     保存DungeonRuleConfig();
   }
 
-  /** 开关一个生成模块（副标签依附核心特色标签, 关闭主标签时副标签一并失效） */
+  /** 开一个生成模块（副标签依附核心特色标签, 关闭主标签时副标签一并失效） */
   function toggleDungeonRuleModule(key: DungeonRuleFieldKey): void {
     refreshDungeonRuleConfig();
     dungeonRuleConfig.value = {
@@ -2473,6 +2473,10 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     };
     保存DungeonRuleConfig();
   }
+
+  // store 创建即按当前聊天加载一次偏好: 否则首屏显示默认「旧版/全开」,
+  // 此时点一下切换按钮会先 refresh 再取反, 结果与界面显示的方向相反, 还会覆盖持久化设置
+  refreshDungeonRuleConfig();
   const rolling = ref(false);
   const generating = ref(false);
   const writing = ref(false);
@@ -3367,7 +3371,6 @@ function readSettlementSnapshot(): SettlementSnapshot | null {
     任务奖励,
     已有背包,
     已有背包物品,
-    任务奖励,
     成就清单,
     隐藏任务清单,
     支线清单,
@@ -3760,9 +3763,16 @@ export const useSettlementStore = defineStore('settlement', () => {
       // 为它把已经算好的评价与数值一起废掉、让玩家白付一次 AI 费用并重掷一遍, 代价与收益不成比例。
       // 反过来, `extractJSON` 失败仍照旧抛错 —— 那是「AI 根本没回 JSON」, 与「回了但没有物品」不是一回事。
       // 抛错时**不动**旧物品（下面这行赋值在 parse 之后）—— 一次坏回复不该把上一次的掉落抹掉。
-      const 物品 = SettlementItemsSchema.parse(extractJSON(raw));
-      // 归一 + 硬校验（v9 R2）: 残缺/投影物品、装备缺字段、属性自洽、数量写法不合法 → 整批拒绝
-      const 掉落 = validateDrops(物品.掉落物品);
+      // 先**宽松**取出原始数组, 再交给 `validateDrops` 做归一 + 硬校验 ——
+      // 顺序不能反: 严格 schema 会先拒绝 "×2"/"力量"/"2" 这类可归一写法, 归一化就形同虚设。
+      const 原始 = extractJSON(raw) as any;
+      const 原始掉落 =
+        原始 && typeof 原始 === 'object' && Object.prototype.hasOwnProperty.call(原始, '掉落物品')
+          ? 原始.掉落物品
+          : [];
+      // AI 没给掉落物品 → 空数组, **不因此整次失败**（物品是锦上添花）;
+      // 给了但不是数组 → validateDrops 立刻响亮拒绝
+      const 掉落 = validateDrops(原始掉落);
 
       预览.掉落物品 = 掉落 as any;   // 重跑即整块替换 = 重掷物品
       const 判定 = 由预览组装判定(预览);
@@ -3821,9 +3831,10 @@ export const useSettlementStore = defineStore('settlement', () => {
 
       // 清单在写入前一次性生成。`buildSettlementWrites` 会先校验 `快照.已有背包` 是否供上 ——
       // 缺席时抛错, 绝不退化成「覆盖写」把玩家原有的同名物品冲掉。
-      // 判定容器从预览摊平（上面已挡住「物品未生成」, 所以这里不会拿到空物品清单）。
-      const writes = buildSettlementWrites(预览.计算结果, 由预览组装判定(预览), 预览.快照);
+      // **实时背包**一并传入: 预览后若背包被其他流程改过, 冻结快照的数量会把中途变化静默抹掉。
       const mvu = Mvu.getMvuData({ type: 'message', message_id });
+      const 当前背包 = _.get(mvu, ['stat_data', '契约者', '背包']) as Record<string, any> | undefined;
+      const writes = buildSettlementWrites(预览.计算结果, 由预览组装判定(预览), 预览.快照, 当前背包);
       for (const w of writes) {
         if (是零数量(w.路径, w.值)) continue;
         // 数组路径: 物品名 / 角色名可能含「.」(如 J.K.罗琳), 不能走字符串路径

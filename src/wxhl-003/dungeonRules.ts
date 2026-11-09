@@ -18,23 +18,8 @@ const 成就档位 = [
   '★★★★★★ 世界天花板',
 ] as const;
 
-/**
- * 剥离成就名/难度前 AI 重复写上的 ★ 与档位名（移植自 v9 `__wxhlAchievementText`）。
- *
- * 规则原文与 prompt 都明令「难度字段只填达成难度描述」, 但 AI 仍会把 `★ 探索级` 带进名称或
- * 难度里, 拼面板时就变成「★ 探索级 · ★ 探索级」这类叠字。这里循环剥离前缀直到稳定;
- * 普通文本原样返回, 绝不误伤正文中间的字。
- */
-export function 剥离成就前缀(值: unknown): string {
-  let text = String(值 ?? '').trim();
-  const 前缀 =
-    /^(?:[★☆⭐]+[\s_：:·•|｜、。．—–-]*|[【[（(]\s*(?:[★☆⭐]+\s*)?(?:探索级|挑战级|破局级|史诗级|传说级|世界天花板)\s*[】\]）)][\s_：:·•|｜、。．—–-]*|(?:探索级|挑战级|破局级|史诗级|传说级|世界天花板)(?=$|[\s★☆⭐_：:·•|｜、。．—–-])[\s_：:·•|｜、。．—–-]*)/u;
-  for (;;) {
-    const next = text.replace(前缀, '').trimStart();
-    if (next === text) return text;
-    text = next;
-  }
-}
+import { 剥离成就前缀 } from './achievementText';
+export { 剥离成就前缀 } from './achievementText';
 
 /** 固有角色位阶枚举（用户的 schema 里 `位阶` 是自由字符串，此处收紧为固定集合） */
 export const 固有角色位阶枚举 = ['凡人极限', '一阶', '二阶', '三阶', '四阶', '五阶', '超脱'] as const;

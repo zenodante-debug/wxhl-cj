@@ -634,6 +634,9 @@ export function buildSettlementWrites(
   c: SettlementComputed,
   ai: SettlementGenResult,
   快照: SettlementSnapshot,
+  /** 写入时的实时背包（可选）。提供时用它做同名漂移/装备逐字段检查, 以及数量累加基数 ——
+   *  结算预览后背包若被其他流程改过, 冻结的快照数量会把中途变化静默抹掉。 */
+  当前背包?: Record<string, any>,
 ): SettlementWrite[] {
   const W: SettlementWrite[] = [];
   const 记 = (路径: string[], 值: unknown) => { W.push({ 路径, 值 }); };
@@ -711,9 +714,16 @@ export function buildSettlementWrites(
   // 写整件物品（v9 口径: 装备的数值字段也要入包, 而不是只剩一行描述）;
   // 同名装备与背包已有那件逐字段不一致时拒绝覆盖（checkExistingDrops）。
   const 掉落 = ai.掉落物品 as unknown;
-  // 完整背包快照缺席时（旧调用方/测试）只做聚合与累加; 数量漂移检查需要它才能逐字段比对
-  if (快照.已有背包物品 !== undefined) checkExistingDrops(掉落, 快照.已有背包物品, 快照.已有背包);
-  for (const write of dropWrites(掉落, 快照.已有背包)) 记(write.路径, write.值);
+  // 实时背包优先（写入时读到的才是真的）; 缺席时退回快照（旧调用方/测试）
+  const 现有背包 = 当前背包 ?? 快照.已有背包物品;
+  const 现有数量 =
+    当前背包 !== undefined
+      ? Object.fromEntries(
+          Object.entries(当前背包).map(([名, 条目]) => [名, Number((条目 as any)?.数量) || 0]),
+        )
+      : 快照.已有背包;
+  if (现有背包 !== undefined) checkExistingDrops(掉落, 现有背包, 快照.已有背包);
+  for (const write of dropWrites(掉落, 现有数量)) 记(write.路径, write.值);
 
   // ── 副本资料清除（规则第十一步）──────────────────────────────────────
   for (const k of ['其他契约者', '副本角色', '其他契约者名单', '固有角色名单']) 记([k], {});

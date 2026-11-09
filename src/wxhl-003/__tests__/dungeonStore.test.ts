@@ -68,3 +68,47 @@ describe('buildMatchPool · CR 边界', () => {
     expect(buildMatchPool(6, '一阶')).toContain('榜单候选');
   });
 });
+
+describe('副本规则偏好加载（评审修复）', () => {
+  const 原Silly = (globalThis as any).SillyTavern;
+  const 原Local = (globalThis as any).localStorage;
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    const 数据 = new Map<string, string>();
+    数据.set(
+      'wxhl003_dungeon_rules_v1:' + encodeURIComponent('chat-1'),
+      JSON.stringify({ mode: 'tagged', enabled: {} }),
+    );
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => 数据.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        数据.set(k, v);
+      },
+      removeItem: (k: string) => {
+        数据.delete(k);
+      },
+    };
+    (globalThis as any).SillyTavern = { getCurrentChatId: () => 'chat-1' };
+  });
+  afterEach(() => {
+    if (原Silly === undefined) delete (globalThis as any).SillyTavern;
+    else (globalThis as any).SillyTavern = 原Silly;
+    if (原Local === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = 原Local;
+  });
+
+  it('store 创建即按当前聊天加载偏好（首屏显示正确）', () => {
+    const store = useDungeonGenStore();
+    expect(store.dungeonRuleConfig.mode).toBe('tagged');
+  });
+
+  it('首屏加载后切换模式方向正确（不会把 tagged 反写成 legacy）', () => {
+    const store = useDungeonGenStore();
+    store.toggleDungeonRuleMode();
+    expect(store.dungeonRuleConfig.mode).toBe('legacy');
+    const 原始 = (globalThis as any).localStorage.getItem(
+      'wxhl003_dungeon_rules_v1:' + encodeURIComponent('chat-1'),
+    );
+    expect(JSON.parse(原始).mode).toBe('legacy');
+  });
+});

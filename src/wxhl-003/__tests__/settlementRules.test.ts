@@ -847,3 +847,19 @@ describe('parseRewardText · 晋升试炼奖励前缀', () => {
     expect(() => parseRewardText('等级上限+20，+3自由属性点')).toThrow();
   });
 });
+
+describe('写入前用实时背包做同名漂移检查（评审修复）', () => {
+  it('预览后背包数量变化 → 拒绝写入', () => {
+    const c = computeSettlement({ ...基准输入, 评价等级: 'B' }, 满骰());
+    const 快照 = {
+      ...假快照,
+      已有背包: { 血刃: 1 },
+      已有背包物品: { 血刃: { 名称: '血刃', 品质: '金色', 属性: 'STR+5', 效果: '流血', 数量: 1 } },
+    };
+    expect(() =>
+      buildSettlementWrites(c, 假AI, 快照 as any, {
+        血刃: { 名称: '血刃', 品质: '金色', 属性: 'STR+5', 效果: '流血', 数量: 2 },
+      }),
+    ).toThrow(/数量发生变化/);
+  });
+});

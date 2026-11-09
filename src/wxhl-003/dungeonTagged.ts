@@ -281,7 +281,11 @@ export function rollBuildWithRules(
       mapping = field.values![value - 1];
       (build as any)[field.key + '骰'] = value;
     }
-    if (field.key !== '时间限制' && field.key !== 'IP热度') build[field.key as '副本类型' | '媒介来源' | '题材大类' | '时代背景' | '来源地域'] = mapping as any;
+    // 一律把映射写回 build（含 IP热度）—— 之前漏写 IP热度 会让锁定值段显示「未指定」,
+    // 与下方明细表自相矛盾; 时间限制已在上面写了 build.时间限制天, 这里跳过
+    if (field.key !== '时间限制') {
+      build[field.key as '副本类型' | '媒介来源' | '题材大类' | '时代背景' | '来源地域' | 'IP热度'] = mapping as any;
+    }
     setRecord(records, field.label, field.key === '时间限制' ? '1d12+2' : '1d' + field.sides, value, mapping);
   }
 
@@ -315,6 +319,8 @@ export function applyTaggedOverrides(
   for (const field of dungeonRuleFields('tagged')) {
     const choice = (choices as Record<string, string | undefined>)[field.key];
     if (!choice) continue;
+    // 已关闭的模块不参与自选（否则关闭项仍可被手工写入 build）
+    if (!dungeonRuleEnabled(config, field.key)) continue;
     const values = field.values ?? [];
     const index = values.indexOf(choice);
     if (index < 0) throw new Error('自选' + field.label + '不在当前规则的骰表中，请重新选择');
@@ -336,6 +342,7 @@ export function applyTaggedOverrides(
   if (build.副标签编号) {
     const 主 = build.主标签编号;
     const 副 = build.副标签编号;
+    if (主 && 副 && 主 === 副) throw new Error('主标签与副标签不能相同，请调整副标签');
     if ((主 === '2-5' && 副 === '2-6') || (主 === '2-6' && 副 === '2-5')) {
       throw new Error('虚拟网游与无法登出标签互斥，请调整副标签');
     }

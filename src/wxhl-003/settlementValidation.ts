@@ -482,7 +482,12 @@ export function checkExistingDrops(
       rewardError(name, '在预览后数量发生变化，请重新读取结算，避免覆盖已有数量');
     }
     if (!old || !(Number(old.数量) > 0)) continue;
-    if (isEquipment(item)) {
+    // 同名但类别不一致（旧装备 vs 新普通物品 / 反之）→ 拒绝, 不能写出带装备字段的「混合体」
+    const 旧是装备 = isEquipment(old);
+    if (旧是装备 !== isEquipment(item)) {
+      rewardError(name, '与背包同名物品的类别不一致（装备/普通物品），已阻止覆盖，请先手动区分物品名称');
+    }
+    if (旧是装备) {
       for (const key of EQUIPMENT_FIELDS) {
         if (key === '数量') continue;
         if (!Object.prototype.hasOwnProperty.call(old, key) || !_.isEqual(old[key], item[key])) {

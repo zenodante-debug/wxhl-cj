@@ -1750,8 +1750,8 @@
                 <details class="dc-details">
                   <summary>副本成就 ×6</summary>
                   <div v-for="(a, i) in dungeonGenStore.current.result.副本成就" :key="a.名称" class="dc-line">
-                    <b>{{ ACHIEVEMENT_TIERS[i] }} {{ a.名称 }}</b>
-                    <div class="dc-sub">{{ a.难度 }}</div>
+                    <b>{{ ACHIEVEMENT_TIERS[i] }} {{ 剥离成就前缀(a.名称) }}</b>
+                    <div class="dc-sub">{{ 剥离成就前缀(a.难度) }}</div>
                   </div>
                 </details>
 
@@ -2459,6 +2459,7 @@ import {
   type BuildOverrides,
 } from './dice';
 import { clamp固有角色等级 } from './dungeonRules';
+import { 剥离成就前缀 } from './achievementText';
 import {
   dungeonRuleConfigFromRecord,
   dungeonRuleCustomFields,
@@ -2737,6 +2738,8 @@ function openDungeonRoll() {
   refreshPlayerCycle();
   // 进入面板时也同步一次 —— 选中没变时上面的 watch 不会触发, 而面板必须反映当前条目的开关
   syncSwitchesFromCurrent();
+  // 规则偏好跟聊天走: 换聊天后首屏必须显示该聊天的真实设置（否则切换方向会反）
+  dungeonGenStore.refreshDungeonRuleConfig();
 }
 
 function openMarket() {

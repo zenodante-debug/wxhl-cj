@@ -18,6 +18,7 @@ import { editSpan, editText, escapeAttr } from './editable';
 import { canUseHubFacility, HUB_GATE_HINT } from '../hubGate';
 import { joinPath, renderCareerSection, renderResourceTree, renderSpecialStatusList } from './render';
 import { STATUS_NAV_ATTRIBUTES, STATUS_NAV_STORAGE_KEY, normalizeStatusbarNav, sanitizeTreePath } from './navigation';
+import { 剥离成就前缀 } from '../achievementText';
 
 /** 挂载状态栏到 root 元素，返回卸载函数（附带 pause/resume：收起时只暂停，展开时复用 DOM） */
 export function mountStatusbar(
@@ -2381,7 +2382,8 @@ export function mountStatusbar(
             st = _.get(a, '状态', '未达成'),
             stClass = st === '已达成' ? 'tag-green' : 'tag-gray',
             desc = _.get(a, '说明', ''),
-            diff = _.get(a, '难度', ''),
+            // 旧存档的键/难度里可能带着 AI 重复写的「★ 探索级」—— 显示前统一剥离
+            diff = 剥离成就前缀(_.get(a, '难度', '')),
             reward = _.get(a, '奖励', '');
           acHtml += '<div class="quest-item"><span class="tag ' + stClass + '">' + st + '</span> ';
           if (diff) {

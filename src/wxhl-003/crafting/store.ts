@@ -1068,7 +1068,14 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
         } else {
           if (typeof item.效果 === 'string') item.效果 = item.效果.trim() ? { 原有效果: item.效果 } : {};
           if (!item.效果 || typeof item.效果 !== 'object') item.效果 = {};
-          item.效果[plan.effect] = success ? plan.after : plan.failure;
+          // 普通赋值遇到名为 __proto__ 的自有效果键会改原型而不是写自有键; 用 defineProperty 保证
+          // 既有效果名（强化/文字改写沿用的那条）无论叫什么都能被写入
+          Object.defineProperty(item.效果, plan.effect, {
+            value: success ? plan.after : plan.failure,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
         }
         // 文字改写的一次性记录随物品描述走, 背包/装备两种形态都保留
         if (plan.type === '文字改写') item.描述 = String(item.描述 ?? '') + (item.描述 ? '\n' : '') + REMODEL_MARK;

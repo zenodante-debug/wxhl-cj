@@ -226,3 +226,20 @@ describe('composeDungeonRulePrompt', () => {
     expect(out).toContain('禁止另设强制通关倒计时');
   });
 });
+
+describe('IP热度（评审修复）', () => {
+  const 档位 = ['较冷门', '中等', '较热门', '世界知名'];
+  it('tagged 掷骰必须写入 build.IP热度（不只是骰值）', () => {
+    for (let i = 0; i < 20; i++) {
+      expect(档位).toContain(rollBuildWithRules(3, '二阶', 全开('tagged')).build.IP热度);
+    }
+  });
+  it('legacy 关闭任一模块走通用掷骰路径时同样写入', () => {
+    expect(档位).toContain(rollBuildWithRules(3, '二阶', 关('legacy', '时代背景')).build.IP热度);
+  });
+  it('tagged 自选主副标签不能相同（互斥）', () => {
+    const { build, records } = rollBuildWithRules(3, '二阶', 全开('tagged'));
+    const 主 = applyTaggedOverrides(build, records, { 核心特色标签: '3-4 灵气复苏/现代修仙' });
+    expect(() => applyTaggedOverrides(主.build, 主.records, { 副标签: '3-4 灵气复苏/现代修仙' })).toThrow(/不能相同|互斥/);
+  });
+});

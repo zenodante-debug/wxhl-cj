@@ -449,3 +449,31 @@ describe('解析副本天数 · 取开头数字, 认不出填 0', () => {
     expect(解析副本天数('0天')).toBe(0);
   });
 });
+
+describe('掉落归一先于校验（评审修复）', () => {
+  it('AI 返回「×2」「力量」「强化等级:"2"」等可归一写法 → 归一后通过校验', async () => {
+    const store = useSettlementStore();
+    useForumStore().settings.primary = { url: 'http://test', apiKey: 'k', model: 'm', timeout: 1, maxRetries: 0 };
+    expect(store.computeSettlementStage1()).toBe(true);
+    (globalThis as any).generateRaw = vi.fn(async () =>
+      JSON.stringify({
+        掉落物品: [
+          {
+            名称: '血刃', 类型: '主武器', 品质: '金色', 阶位: '二阶', 穿戴门槛: '二阶',
+            强化等级: '2', 伤害骰: '1d8', 倍率: '1.2',
+            主属性: { 属性: '力量', 值: '3' }, 主属性加成: '3', 副属性: '无属性', 副属性加成: '0',
+            装备防御: '+1', 装备闪避: '0', 负重: '3',
+            效果: '【流血】：持续掉血', 数量: '×2',
+          },
+        ],
+      }),
+    );
+    expect(await store.generateItems()).toBe(true);
+    const 掉 = store.settlement!.掉落物品 as any[];
+    expect(掉[0].类型).toBe('武器');
+    expect(掉[0].数量).toBe(2);
+    expect(掉[0].主属性).toBe('STR');
+    expect(掉[0].主属性加成).toBe(3);
+    expect(掉[0].效果).toEqual({ 流血: '持续掉血' });
+  });
+});

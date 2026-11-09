@@ -75,6 +75,8 @@ export function remodelTargets(player: any): RemodelTarget[] {
   for (const root of ['背包', '装备'] as const) {
     for (const [key, item] of Object.entries((player?.[root] ?? {}) as Record<string, any>)) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      // prefault 空槽（名称/类型为「无」）不是可改造物品 —— 效果字段是空对象, 会绕过下面的类型判断
+      if (String(item.名称 ?? '') === '无' || String(item.类型 ?? '') === '无') continue;
       if (/材料|素材|图纸/.test(String(item.类型 ?? '')) || item.图纸数据) continue;
       if (
         !/武器|防具|饰品|装备|道具|消耗品/.test(String(item.类型 ?? '')) &&
