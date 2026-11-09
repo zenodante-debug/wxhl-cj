@@ -45,9 +45,15 @@ import { buildDungeonPrompt, buildEnterPrompt, buildEnemyPrompt } from './dungeo
 import { buildEventSection } from './dungeonEvents';
 import {
   EnemyGenResultSchema,
+  EnemyGenRequestSchema,
   mapEnemyToVariables,
   assembleEnemyPanelFromEntity,
   前端已代算,
+  assertRawAttributes,
+  normalizeEnemyEquipment,
+  prepareEnemyResponse,
+  planEmptySlotRepair,
+  applyEmptySlotRepair,
   type GeneratedEnemy,
 } from './enemyRules';
 import {
@@ -2334,6 +2340,8 @@ export interface RolledDungeon {
   written?: { at: string; messageId: number | 'latest' };
   /** 敌人生成的产物, 每个副本条目独立; 未生成时为 undefined */
   enemies?: EnemySlot[];
+  /** 敌人生成的 AI 原文 —— 供「复制生成原文」排查用, 不写变量 */
+  enemiesRaw?: string;
   /** 自选模式: 契约者指定的世界观名; 随机掷骰条目为 undefined */
   customWorld?: string;
   /** 自选模式: 队友来源世界观（IP 角色队友从该世界观取） */
@@ -2697,14 +2705,18 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       const prompt = buildEnemyPrompt(entry.build, playerText, wb, 基准等级(player.等级, player.CR), entry.customWorld);
       const raw = await aiGenerate(cfg, prompt, {
         name: 'enemy_generation',
-        value: JSON.parse(JSON.stringify(z.toJSONSchema(EnemyGenResultSchema, { io: 'input' }))),
+        // 请求侧用收紧的 schema: 自定义加成 literal 0、装备必须完整七槽, AI 在生成时就受约束
+        value: JSON.parse(JSON.stringify(z.toJSONSchema(EnemyGenRequestSchema, { io: 'input' }))),
       });
-      const parsed = EnemyGenResultSchema.parse(extractJSON(raw));
+      // 预检: 裸基础属性校验 + 七槽装备归一。校验失败整批拒绝（原结果保留, 让玩家重新生成）,
+      // 绝不把「装备加成混进基础值」之类算错的数写进存档。
+      const parsed = EnemyGenResultSchema.parse(prepareEnemyResponse(extractJSON(raw)));
       const idx = rolledDungeons.value.findIndex(d => d.id === entry.id);
       if (idx < 0) return;
       rolledDungeons.value[idx] = {
         ...rolledDungeons.value[idx],
         enemies: parsed.敌人.map(e => ({ 数据: e, 面板: '', 已写入: false })),
+        enemiesRaw: raw,
       };
     } catch (e: any) {
       lastError.value = e.message || '敌人生成失败';
@@ -2842,8 +2854,12 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         return false;
       }
       for (const { slot } of 实写) {
+        // 写入前复核: 条目可能来自旧版本本地缓存或被手工改过 —— 裸值预算与七槽装备
+        // 必须在此再验一次, 不能只信生成时的那次预检
+        assertRawAttributes(slot.数据);
+        const 装备 = normalizeEnemyEquipment(slot.数据.装备, slot.数据.名称);
         // 数组路径: 角色名可能含「.」, 不能走字符串路径
-        _.set(mvu, ['stat_data', '契约者', '副本角色', slot.数据.名称], mapEnemyToVariables(slot.数据));
+        _.set(mvu, ['stat_data', '契约者', '副本角色', slot.数据.名称], mapEnemyToVariables({ ...slot.数据, 装备 } as GeneratedEnemy));
       }
       await Mvu.replaceMvuData(mvu, { type: 'message', message_id });
       // 回读校验: MVU 按注册的 zod schema 处理写入, 未声明的键会被静默剥掉 —— 这里主动暴露, 避免"看起来写成功"
@@ -2895,6 +2911,149 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       return false;
     } finally {
       writingEnemies.value = false;
+    }
+  }
+
+  /** 修复作用域: 当前聊天 + 目标楼层。备份键与写回都锁定它, 跨聊天不会串 */
+  function 敌人修复作用域(): { chatId: string; message_id: number | 'latest' } {
+    let chatId = '';
+    try {
+      if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getCurrentChatId === 'function') {
+        chatId = SillyTavern.getCurrentChatId() || '';
+      }
+    } catch (_) {}
+    let message_id: number | 'latest' = 'latest';
+    try {
+      const mid = typeof getCurrentMessageId === 'function' ? getCurrentMessageId() : -1;
+      if (mid && mid !== -1) message_id = mid;
+    } catch (_) {}
+    return { chatId, message_id };
+  }
+
+  function 敌人修复备份键(作用域: { chatId: string; message_id: number | 'latest' }): string {
+    return 'wxhl003_enemy_empty_slots_backup_v1:' + encodeURIComponent(JSON.stringify([作用域.chatId, 作用域.message_id]));
+  }
+
+  /** 修复备份是否有变化（修复成功/导出后自增, 让界面的「导出修复备份」按钮刷新可见性） */
+  const enemyBackupRevision = ref(0);
+
+  /** 当前聊天、目标楼层是否存有修复前备份 */
+  function hasEnemyBackup(): boolean {
+    enemyBackupRevision.value; // 读取以建立响应式依赖
+    try {
+      return !!localStorage.getItem(敌人修复备份键(敌人修复作用域()));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /**
+   * 修复旧存档里被写成文本 `'无'` 的敌人装备槽（v9 兼容工具）。
+   *
+   * 只处理明确的 `'无'`; 其他格式问题整批拒绝、交人工核对。写入前:
+   * 预先备份到 localStorage → MVU 写回 → 回读确认。预览与写回之间存档若有变化, 拒绝执行。
+   */
+  async function repairEnemyEquipment(): Promise<boolean> {
+    if (writingEnemies.value) return false;
+    writingEnemies.value = true;
+    lastError.value = '';
+    try {
+      await waitGlobalInitialized('Mvu');
+      const 作用域 = 敌人修复作用域();
+      const 快照 = _.cloneDeep(Mvu.getMvuData({ type: 'message', message_id: 作用域.message_id })) as any;
+      const 修改 = planEmptySlotRepair(快照);
+      if (!修改.length) {
+        toastr.info('当前聊天的目标楼层没有需要修复的敌人空槽');
+        return false;
+      }
+      const 预览 = 修改.map(变 => '· ' + 变.name + ' / ' + 变.slot + '：“无” → 标准空装备对象').join('\n');
+      if (
+        !confirm(
+          '修复当前聊天的敌人空槽：\n\n' + 预览 +
+            '\n\n只修改以上空槽，保留装备、HP 和其他数据。修复前将保存本地备份。\n确定执行？',
+        )
+      ) {
+        return false;
+      }
+      // 预览后、写回前复核: 存档被别的操作改过就停手, 不覆盖未预期的变更
+      const 当前 = _.cloneDeep(Mvu.getMvuData({ type: 'message', message_id: 作用域.message_id }));
+      if (!_.isEqual(当前, 快照)) throw new Error('预览后存档已改变，未执行修复，请重新检查');
+      const 下一份 = applyEmptySlotRepair(快照, 修改);
+      const 名字表 = [...new Set(修改.map(变 => 变.name))];
+      const 备份 = {
+        version: 1,
+        createdAt: nowStamp(),
+        chatId: 作用域.chatId,
+        message_id: 作用域.message_id,
+        changes: 修改,
+        entities: Object.fromEntries(名字表.map(名 => [名, _.cloneDeep(_.get(快照, ['stat_data', '契约者', '副本角色', 名]))])),
+      };
+      try {
+        localStorage.setItem(敌人修复备份键(作用域), JSON.stringify(备份));
+      } catch (_) {
+        throw new Error('本地备份保存失败，未执行修复；请释放本地存储空间后重试');
+      }
+      enemyBackupRevision.value++;
+      await Mvu.replaceMvuData(下一份 as any, { type: 'message', message_id: 作用域.message_id });
+      // 回读确认: 每个空槽都变成了名称「无」的对象, 且修复前备份仍在
+      const 回读 = Mvu.getMvuData({ type: 'message', message_id: 作用域.message_id });
+      for (const 变 of 修改) {
+        const 条目 = _.get(回读, ['stat_data', '契约者', '副本角色', 变.name, '装备', 变.slot]);
+        if (!条目 || typeof 条目 !== 'object' || (条目 as any).名称 !== '无') {
+          throw new Error('修复未通过回读确认，已保留备份：' + 变.name + ' / ' + 变.slot);
+        }
+      }
+      toastr.success('已修复 ' + 修改.length + ' 个敌人空槽；修复前备份已保存');
+      return true;
+    } catch (e: any) {
+      lastError.value = e?.message || '修复敌人空槽失败';
+      toastr.error(lastError.value);
+      return false;
+    } finally {
+      writingEnemies.value = false;
+    }
+  }
+
+  /** 导出当前聊天、目标楼层的修复前备份（JSON 文件） */
+  function exportEnemyBackup(): void {
+    const 作用域 = 敌人修复作用域();
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(敌人修复备份键(作用域));
+    } catch (_) {}
+    if (!raw) {
+      toastr.info('当前聊天、目标楼层还没有修复备份');
+      return;
+    }
+    const blob = new Blob([raw], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = '敌人空槽修复前备份-第' + String(作用域.message_id) + '楼.json';
+    document.body.appendChild(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  /** 复制当前条目的敌人生成原文（排查 AI 输出用） */
+  async function copyEnemiesRaw(): Promise<boolean> {
+    const 原文 = current.value?.enemiesRaw;
+    if (!原文) {
+      toastr.info('当前条目没有可复制的生成原文');
+      return false;
+    }
+    try {
+      await navigator.clipboard.writeText(原文);
+      toastr.success('生成原文已复制');
+      return true;
+    } catch (e: any) {
+      lastError.value = '复制失败: ' + (e?.message || e);
+      toastr.error(lastError.value);
+      return false;
     }
   }
 
@@ -2950,6 +3109,10 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     writingEnemies,
     generateEnemies,
     writeEnemies,
+    repairEnemyEquipment,
+    exportEnemyBackup,
+    hasEnemyBackup,
+    copyEnemiesRaw,
     doRoll,
     doCustomRoll,
     generate,

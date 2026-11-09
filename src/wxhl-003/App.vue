@@ -1776,7 +1776,29 @@
                     <button class="confirm-btn" :disabled="dungeonGenStore.writingEnemies" @click="onWriteEnemies">
                       {{ dungeonGenStore.writingEnemies ? '写入中...' : '写入选中的' }}
                     </button>
+                    <button
+                      class="confirm-btn modify"
+                      :disabled="dungeonGenStore.writingEnemies"
+                      @click="onRepairEnemySlots"
+                    >
+                      修复旧空槽
+                    </button>
+                    <button
+                      v-if="dungeonGenStore.current.enemiesRaw"
+                      class="confirm-btn modify"
+                      @click="onCopyEnemiesRaw"
+                    >
+                      复制生成原文
+                    </button>
+                    <button
+                      v-if="dungeonGenStore.hasEnemyBackup()"
+                      class="confirm-btn modify"
+                      @click="onExportEnemyBackup"
+                    >
+                      导出修复备份
+                    </button>
                   </div>
+                  <div class="set-hint">旧数据修复只处理当前聊天、目标楼层内敌人装备槽的文本「无」，执行前会预览并备份。</div>
 
                   <div
                     v-for="slot in dungeonGenStore.current.enemies.filter(s => s.面板)"
@@ -2919,6 +2941,21 @@ async function onWriteEnemies() {
     return;
   }
   await dungeonGenStore.writeEnemies(选中);
+}
+
+/** 修复旧存档里被写成文本「无」的敌人装备槽（有预览与本地备份） */
+async function onRepairEnemySlots() {
+  await dungeonGenStore.repairEnemyEquipment();
+}
+
+/** 导出当前聊天、目标楼层的修复前备份 */
+function onExportEnemyBackup() {
+  dungeonGenStore.exportEnemyBackup();
+}
+
+/** 复制当前条目的敌人生成原文（排查 AI 输出用） */
+async function onCopyEnemiesRaw() {
+  await dungeonGenStore.copyEnemiesRaw();
 }
 
 /** 复制某个副本角色的 <enemy> 面板 */

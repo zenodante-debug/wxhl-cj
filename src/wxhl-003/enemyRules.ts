@@ -460,6 +460,279 @@ function 拼职业行(职业: unknown): string {
   return `[职业|【职业名称】${名称}${稀有度} / 【职业特性】${拼清单(d.职业特性)} / 【职业技能】${拼清单(d.职业技能)}]`;
 }
 
+// ================================================================
+// 生成阶段守卫（移植自 v9 enemy-data.js）
+//
+// AI 只被允许交出「裸基础属性 + 完整七槽装备」; 任何前端计算字段、装备加成混入
+// 基础值、空槽夹带数据, 都在写入前**响亮拒绝**（宁可让玩家重新生成, 也不把
+// 算错的数静默写进存档 —— 见项目约定「宁可响亮失败也不要安静空壳」）。
+// ================================================================
+
+/** 七槽空装备槽的标准值 —— 与主卡 `装备槽Schema` 的 prefault 一致 */
+const 空槽值 = Object.freeze({
+  名称: '无', 类型: '无', 品质: '无', 阶位: '无', 穿戴门槛: '无', 强化等级: 0,
+  伤害骰: '无', 倍率: 0, 主属性: '无', 副属性: '无', 主属性加成: 0, 副属性加成: 0,
+  装备防御: 0, 装备闪避: 0, 负重: 0, 效果: Object.freeze({}), 描述: '无', 数量: 1,
+} as const);
+
+/** 新建一个标准空槽（效果对象每次新建, 避免共享可变引用） */
+export const 空装备槽 = (): Record<string, unknown> => ({ ...空槽值, 效果: {} });
+
+const 是普通对象 = (值: unknown): 值 is Record<string, any> =>
+  值 !== null && typeof 值 === 'object' && !Array.isArray(值);
+
+function 装备错误(角色名: string | undefined, 槽: string, 详情: string): Error {
+  return new Error((角色名 || '未命名角色') + ' → 装备' + (槽 ? ' → ' + 槽 : '') + '：' + 详情);
+}
+
+/**
+ * 生成阶段单个非空槽的严格形状: 18 个字段全必填（空槽由 `normalizeEnemyEquipment` 先补全）。
+ * `catchall` 保留 AI 多给的扩展字段; 但**必填字段缺失一律拒绝**, 不静默补「无」——
+ * 一个缺字段的装备写进存档后无法分辨是「真的没有」还是「AI 漏写」。
+ */
+const 装备槽Schema = z
+  .object(
+    Object.fromEntries(
+      Object.entries(空槽值).map(([键, 值]) => [
+        键,
+        键 === '效果'
+          ? z.record(z.string(), z.string())
+          : typeof 值 === 'number'
+            ? z.number()
+            : z.string().min(1),
+      ]),
+    ),
+  )
+  .catchall(z.any());
+
+/** 生成阶段的完整七槽装备: 七个槽位都必须存在（可以是标准空槽对象） */
+const 装备七槽Schema = z.object(Object.fromEntries(装备槽顺序.map(槽 => [槽, 装备槽Schema])));
+
+/** 存档回读用的宽松槽形状: 字段缺失按 prefault 兜底, 只用来发现「其他格式问题」 */
+const 存档槽Schema = z
+  .object(
+    Object.fromEntries(
+      Object.entries(空槽值).map(([键, 值]) => [
+        键,
+        键 === '效果'
+          ? z.union([z.record(z.string(), z.string()), z.string()]).prefault({})
+          : typeof 值 === 'number'
+            ? z.coerce.number().prefault(值)
+            : z.string().prefault(值),
+      ]),
+    ),
+  )
+  .prefault({});
+
+/** 生成阶段的属性自定义加成: 四个 literal 0 —— 装备/职业/天赋/血统的加成只保留在各自来源字段 */
+const 零自定义加成Schema = z
+  .object({
+    STR: z.literal(0).prefault(0),
+    AGI: z.literal(0).prefault(0),
+    CON: z.literal(0).prefault(0),
+    PER: z.literal(0).prefault(0),
+  })
+  .prefault({});
+
+/**
+ * 发给 AI 的**请求侧 schema**（json_schema 约束的真实来源）。
+ * 与 `EnemyGenResultSchema`（解析侧, 宽松）分工不同: 请求侧收紧, 让 AI 在生成时就
+ * 拿到「自定义加成必须为 0、装备必须七槽完整」的硬约束; 解析前置的
+ * `prepareEnemyResponse` 再做一次运行时复核（AI 未必遵守 json_schema）。
+ */
+export const EnemyGenRequestSchema = z.object({
+  敌人: z
+    .array(
+      敌人Schema.extend({
+        属性自定义加成: 零自定义加成Schema,
+        装备: 装备七槽Schema,
+      }),
+    )
+    .length(3),
+});
+
+/**
+ * 归一七槽装备。
+ *
+ * - 缺省 / 槽为 `undefined` / 文本「无」/ 空对象 → 标准空槽对象
+ * - `名称:'无'` 但夹带任何非空数据 → **拒绝**（不静默清空玩家/AI 写下的内容）
+ * - 非空槽必须是完整字段对象, 校验失败 → 拒绝并列出问题
+ * - 合法槽**原样深拷贝保留**（含 schema 未声明的扩展字段）, 不剥离、不补值
+ */
+export function normalizeEnemyEquipment(值: unknown, 角色名?: string): Record<string, unknown> {
+  let 装备 = 值;
+  if (装备 === undefined) 装备 = {};
+  if (!是普通对象(装备)) throw 装备错误(角色名, '', '必须是七槽装备对象，不能用文本、null 或数组代替');
+  const 结果 = _.cloneDeep(装备) as Record<string, any>;
+
+  for (const 槽 of 装备槽顺序) {
+    let 条目 = (装备 as Record<string, any>)[槽];
+    if (条目 === undefined || 条目 === '无' || (是普通对象(条目) && Object.keys(条目).length === 0)) {
+      结果[槽] = 空装备槽();
+      continue;
+    }
+    if (!是普通对象(条目)) throw 装备错误(角色名, 槽, '必须是完整装备对象；只兼容明确的空槽文本“无”');
+    if (条目.名称 === '无') {
+      for (const [键, 期望] of Object.entries(空槽值)) {
+        if (!(键 in 条目)) continue;
+        const 实际 = 条目[键];
+        const 非法 = 键 === '效果' ? !是普通对象(实际) || Object.keys(实际).length !== 0 : 实际 !== 期望;
+        if (非法) {
+          throw 装备错误(角色名, 槽, '名称为“无”但仍有非空装备数据，请核对，系统不会清空这些内容');
+        }
+      }
+      条目 = { ...空装备槽(), ...条目 };
+    }
+    const 解析 = 装备槽Schema.safeParse(条目);
+    if (!解析.success) {
+      const 问题 = 解析.error.issues.map(i => (i.path.join('.') || '装备') + '：' + i.message).join('；');
+      throw 装备错误(角色名, 槽, 问题);
+    }
+    // 拷贝原始对象而不是解析产物: 解析产物会剥离 catchall 之外的键、也可能改写数值
+    结果[槽] = _.cloneDeep(条目);
+  }
+  return 结果;
+}
+
+/** 前端计算字段 —— 生成阶段的敌人对象里出现任何一个都直接拒绝 */
+const 前端计算字段 = [
+  '属性', '属性加成', '实际属性', '属性修正值', '修正值',
+  'HP_最大', 'MP_最大', '耐力_最大', '防御', '闪避值', '移动距离', '负重_上限',
+  'HP_当前', 'MP_当前', '耐力_当前',
+] as const;
+
+/** 四维裸值的两个合法键集来源: 属性基础只允许这四个键 */
+const 裸四维键 = ['STR', 'AGI', 'CON', 'PER'] as const;
+
+/** 裸值预算的类型系数（用户规则 §6-1）: 杂兵 0.6 / 精英 0.9 / BOSS 1.2 */
+const 裸值类型系数: Record<EnemyKind, number> = { 杂兵: 0.6, 精英: 0.9, BOSS: 1.2 };
+
+/**
+ * 裸基础属性写入前校验（生成阶段与批量写入阶段共用）。
+ *
+ * 用户规则 §6-1: 四维总和 = `30 + 等级 + 类型系数 × 13 × 阶位数²`, 四维必须是**裸值**。
+ * 预算的 floor 与 ceil 两端都接受（原规则允许取整）; 超出即说明 AI 把装备/修正值
+ * 提前加进了基础值 —— 这里**只拒绝、不猜测扣减**, 原对象保持不动。
+ *
+ * 阶位无法识别时（拼错/「无」/缺失）而预算本可计算 → 同样拒绝: 默默跳过预算
+ * 等于把「AI 随意填数」放行。
+ */
+export function assertRawAttributes(敌: unknown): void {
+  if (!是普通对象(敌)) throw new Error('敌人基础数据必须是对象');
+  const 名称 = typeof 敌.名称 === 'string' && 敌.名称 ? 敌.名称 : '未命名敌人';
+  const 失败 = (原因: string): never => {
+    throw new Error(名称 + ' → 裸基础属性：' + 原因 + '；请重新生成敌人，原结果已保留');
+  };
+
+  for (const 键 of 前端计算字段) {
+    if (Object.prototype.hasOwnProperty.call(敌, 键)) {
+      失败('出现前端计算字段“' + 键 + '”，生成阶段禁止预计算或回填');
+    }
+  }
+  const 基础 = 敌.属性基础;
+  if (!是普通对象(基础)) 失败('缺少只含 STR/AGI/CON/PER 的属性基础对象');
+  if (Object.keys(基础).some(键 => !(裸四维键 as readonly string[]).includes(键))) {
+    失败('属性基础只能包含四个裸值，不能夹带实际值或修正值');
+  }
+  const 自定义 = 敌.属性自定义加成;
+  if (
+    自定义 !== undefined &&
+    (!是普通对象(自定义) || Object.values(自定义).some(值 => 值 !== 0))
+  ) {
+    失败('属性自定义加成必须为 0；装备、职业、天赋、血统加成只保留在各自来源字段');
+  }
+
+  const 值 = 裸四维键.map(键 => Number(基础[键]));
+  const 阶位 = 归一位阶(敌.阶位);
+  const 等级 = Number(敌.等级);
+  const 系数 = 裸值类型系数[敌.类型 as EnemyKind];
+  if (值.every(Number.isFinite) && Number.isFinite(等级) && 系数 !== undefined) {
+    if (阶位 === undefined || !Number.isInteger(阶位) || 阶位 < 0 || 阶位 > 4) {
+      失败('无法识别阶位，不能确认裸属性预算');
+    }
+    // 原规则允许 floor/ceil 取整; 绝不把猜出来的装备加成从基础值里扣掉
+    const 预算 = 30 + 等级 + 系数 * 13 * (阶位 + 1) ** 2;
+    const 总和 = 值.reduce((和, 值) => 和 + 值, 0);
+    if (总和 < Math.floor(预算) - 1e-8 || 总和 > Math.ceil(预算) + 1e-8) {
+      失败(
+        '四维总和 ' + 总和 + ' 超出原规则裸值预算 ' + Math.floor(预算) + '～' + Math.ceil(预算) +
+          '，不能把属性加成或修正值加进基础值',
+      );
+    }
+  }
+}
+
+/**
+ * 敌人生成结果预检: 每个敌人过裸值校验, 装备归一为完整七槽。
+ * 返回新对象（不修改入参）, 供随后 `EnemyGenResultSchema.parse` 使用。
+ */
+export function prepareEnemyResponse(值: unknown): unknown {
+  if (!是普通对象(值) || !Array.isArray(值.敌人)) throw new Error('敌人生成结果缺少“敌人”数组');
+  const 敌人们 = 值.敌人.map((敌: unknown) => {
+    if (!是普通对象(敌)) throw new Error('敌人条目必须是对象');
+    assertRawAttributes(敌);
+    return { ...敌, 装备: normalizeEnemyEquipment(敌.装备, typeof 敌.名称 === 'string' ? 敌.名称 : undefined) };
+  });
+  return { ...值, 敌人: 敌人们 };
+}
+
+/** 一条待修复的空槽: 存档里存的是文本「无」, 应恢复为完整空槽对象 */
+export interface EmptySlotRepair {
+  name: string;
+  slot: string;
+  before: '无';
+  after: Record<string, unknown>;
+}
+
+/**
+ * 扫描存档, 列出所有「装备槽是文本 '无'」的修复计划。
+ *
+ * 旧版本写入有空槽以字符串 `'无'` 落档, 主卡前端脚本按对象解引用会失败。
+ * 只处理明确的 `'无'`; 其他格式问题（对象缺字段、数字……）**不猜修复**,
+ * 直接报出位置与原因, 交人工核对。
+ */
+export function planEmptySlotRepair(快照: unknown): EmptySlotRepair[] {
+  const 实体表 = (快照 as any)?.stat_data?.契约者?.副本角色;
+  if (实体表 === undefined) return [];
+  if (!是普通对象(实体表)) throw new Error('副本角色容器格式异常，未执行修复');
+  const 修改: EmptySlotRepair[] = [];
+  for (const [名, 实体] of Object.entries(实体表 as Record<string, unknown>)) {
+    if (!是普通对象(实体)) throw new Error(名 + '：副本角色不是对象，未执行修复');
+    const 装备 = 实体.装备;
+    if (装备 === undefined) continue;
+    if (!是普通对象(装备)) throw 装备错误(名, '', '装备容器不是对象，需要人工核对');
+    for (const 槽 of 装备槽顺序) {
+      const 条目 = 装备[槽];
+      if (条目 === '无') {
+        修改.push({ name: 名, slot: 槽, before: '无', after: 空装备槽() });
+        continue;
+      }
+      // 不归一、不改写任何已存在的合法对象; 只确认没有其他格式问题
+      const 合法 = 存档槽Schema.safeParse(条目);
+      if (!合法.success) {
+        const 问题 = 合法.error.issues.map(i => (i.path.join('.') || '装备') + ' ' + i.message).join('；');
+        throw 装备错误(名, 槽, '存在其他格式问题，未执行修复：' + 问题);
+      }
+    }
+  }
+  return 修改;
+}
+
+/**
+ * 应用空槽修复计划（纯函数, 返回新快照）。
+ * 每个目标槽写入前复核 `before` 仍是 '无' —— 计划生成后存档被别的操作改过时拒绝,
+ * 绝不覆盖未预期的变更。
+ */
+export function applyEmptySlotRepair(快照: unknown, 修改: readonly EmptySlotRepair[]): unknown {
+  const 下一份 = _.cloneDeep(快照) as any;
+  for (const 变 of 修改) {
+    const 实体 = 下一份?.stat_data?.契约者?.副本角色?.[变.name];
+    if (实体?.装备?.[变.slot] !== 变.before) throw new Error('待修复数据已改变，请重新检查');
+    实体.装备[变.slot] = _.cloneDeep(变.after);
+  }
+  return 下一份;
+}
+
 /**
  * 拼 `<enemy>…</enemy>` 面板（严格对齐用户规则第七步的格式）。
  *
