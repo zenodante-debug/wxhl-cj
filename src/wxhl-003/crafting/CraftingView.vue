@@ -278,6 +278,134 @@
       </div>
     </div>
 
+    <!-- ============ 改造 ============ -->
+    <div v-if="tab === 'remodel'" class="crf-body crf-form">
+      <div class="cc-line crf-hint">预览只读；确认提交后才扣材料/属性点。文字改写每件物品限一次。</div>
+      <div class="crf-card">
+        <div class="cc-line">
+          制作能力：{{ store.abilitiesSavedAt || '未扫描' }}
+          <button class="crf-mini" :disabled="store.scanningAbilities" @click="onScanAbilities">
+            {{ store.scanningAbilities ? '扫描中...' : '扫描制作能力' }}
+          </button>
+        </div>
+        <div v-if="store.abilitiesError" class="crf-error">{{ store.abilitiesError }}</div>
+      </div>
+
+      <div class="crf-card">
+        <div class="cc-line">
+          目标物品
+          <select v-model="remodelForm.目标">
+            <option value="">请选择</option>
+            <option v-for="t in remodelTargetsList" :key="t.key" :value="t.key">{{ t.label }}</option>
+          </select>
+        </div>
+        <div class="cc-line">
+          操作
+          <button
+            v-for="op in REMODEL_OPS"
+            :key="op"
+            class="crf-mini"
+            :class="{ active: remodelForm.操作 === op }"
+            @click="remodelForm.操作 = op"
+          >
+            {{ op }}
+          </button>
+        </div>
+
+        <div v-if="remodelForm.操作 !== '追加效果'" class="cc-line">
+          效果
+          <select v-model="remodelForm.效果">
+            <option value="">请选择</option>
+            <option v-for="e in currentEffects" :key="e.name" :value="e.name">{{ e.name }}</option>
+          </select>
+        </div>
+
+        <template v-if="remodelForm.操作 === '强化'">
+          <div v-for="n in currentNumbers" :key="n.id" class="cc-line">
+            <label>
+              <input v-model="remodelForm.数值" type="checkbox" :value="n.id" />
+              {{ n.label }}（{{ n.recommended ? '收益数值' : '非收益数值' }}）
+            </label>
+          </div>
+          <div v-if="currentNumbers.length === 0" class="cc-line crf-hint">该效果里没有可强化的数值</div>
+        </template>
+
+        <template v-if="remodelForm.操作 === '文字改写'">
+          <div class="cc-line">
+            改写字段
+            <select v-model="remodelForm.文字字段">
+              <option v-for="f in currentTextFields" :key="f.id" :value="f.id">{{ f.label }}</option>
+            </select>
+          </div>
+          <textarea v-model="remodelForm.文字" placeholder="改写后的文本（按编辑距离扣除 PER 字数额度与自由属性点）"></textarea>
+          <div class="cc-line crf-hint">
+            预算：PER 额度 {{ remodelBudgetInfo.characters }} 字 / 自由属性点 {{ remodelBudgetInfo.points }} 点
+          </div>
+        </template>
+
+        <template v-if="remodelForm.操作 === '追加效果'">
+          <div class="cc-line">
+            行业
+            <select v-model="remodelForm.行业">
+              <option v-for="i in 行业列表" :key="i" :value="i">{{ i }}</option>
+            </select>
+            模式
+            <select v-model="remodelForm.模式">
+              <option value="参考">参考创作</option>
+              <option value="固定">逐字固定</option>
+            </select>
+          </div>
+          <textarea v-model="remodelForm.文字" placeholder="希望追加的效果（描述机制、数值、触发条件与代价）"></textarea>
+        </template>
+
+        <template v-if="remodelForm.操作 !== '文字改写'">
+          <div class="cc-line crf-hint">
+            本次消耗 {{ 消耗数 }} 个同品质素材；留空自动凑齐，或按下方填写指定数量。
+          </div>
+          <div v-for="m in currentMaterials" :key="m.物品名" class="cc-line">
+            {{ m.物品名 }}（可用 {{ m.数量 }}）
+            <input v-model.number="remodelForm.材料[m.物品名]" type="number" min="0" :max="m.数量" />
+          </div>
+        </template>
+
+        <button class="crf-go" :disabled="store.remodeling || !remodelForm.目标" @click="onRemodelPreview">
+          {{ store.remodeling ? '处理中...' : '预览改造' }}
+        </button>
+        <div v-if="store.remodelError" class="crf-error">{{ store.remodelError }}</div>
+      </div>
+
+      <div v-if="store.remodelPreview" class="crf-card">
+        <div class="cc-head">
+          <span class="cc-name">{{ store.remodelPreview.target }}</span>
+          <span class="cc-tag">{{ store.remodelPreview.type }}</span>
+        </div>
+        <div v-if="store.remodelPreview.effect" class="cc-line">效果：{{ store.remodelPreview.effect }}</div>
+        <div class="cc-line">
+          变化：{{ previewText(store.remodelPreview.before) }} → {{ previewText(store.remodelPreview.after) }}
+        </div>
+        <div v-if="store.remodelPreview.failure !== undefined" class="cc-line">
+          失败结果（×0.8）：{{ previewText(store.remodelPreview.failure) }}
+        </div>
+        <div class="cc-line">
+          材料：{{ 预览材料文本 }} ｜ 属性点：{{ store.remodelPreview.points }} ｜ DC：{{ store.remodelPreview.dc ?? '—' }}
+          ｜ 检定值上限：{{ (store.remodelPreview.base ?? 0) + (store.remodelPreview.skill ?? 0) + 20 }}
+        </div>
+        <div v-if="store.remodelPreview.split" class="cc-line crf-hint">
+          背包内有多件同类物品：提交会分离出一件「·改造」副本，原有数量不变。
+        </div>
+        <button class="crf-go" :disabled="store.remodeling" @click="onRemodelCommit">确认提交</button>
+        <button class="crf-mini" @click="store.remodelClear">取消</button>
+      </div>
+
+      <div v-if="store.remodelOutcome" class="crf-card">
+        <div class="cc-line">
+          {{ store.remodelOutcome.type }} · {{ store.remodelOutcome.success ? '成功' : '失败' }}（d20 =
+          {{ store.remodelOutcome.roll ?? '—' }}，检定 {{ store.remodelOutcome.score ?? '—' }} / DC
+          {{ store.remodelOutcome.dc ?? '—' }}）
+        </div>
+      </div>
+    </div>
+
     <!-- ============ 订单 ============ -->
     <div v-if="tab === 'order'" class="crf-body">
       <OrderView />
@@ -298,6 +426,11 @@ import {
   type MaterialCategory, type 配方, type 行业,
 } from './recipes';
 import { makerFor, useCraftingStore } from './store';
+import {
+  REMODEL_COST, REMODEL_OPERATIONS, remodelBudget, remodelEffects, remodelMaterials, remodelNumbers,
+  remodelTextFields, remodelTargets,
+  type RemodelOperation,
+} from './remodel';
 
 const emit = defineEmits<{ close: []; 'goto-market': [name: string] }>();
 const store = useCraftingStore();
@@ -306,6 +439,7 @@ const TABS = [
   { key: 'recipes', label: '配方' },
   { key: 'craft', label: '制作' },
   { key: 'materials', label: '材料' },
+  { key: 'remodel', label: '改造' },
   { key: 'order', label: '订单' },
 ] as const;
 const tab = ref<(typeof TABS)[number]['key']>('recipes');
@@ -314,7 +448,91 @@ const tab = ref<(typeof TABS)[number]['key']>('recipes');
 const orderStore = useOrderStore();
 watch(tab, t => {
   if (t === 'order') orderStore.refresh();
+  if (t === 'remodel') {
+    store.refreshAbilities();
+    store.remodelClear();
+  }
 });
+
+// ================================================================
+// 改造页签
+// ================================================================
+const REMODEL_OPS = REMODEL_OPERATIONS;
+const remodelForm = reactive({
+  目标: '',
+  操作: '强化' as RemodelOperation,
+  效果: '',
+  文字字段: '',
+  文字: '',
+  数值: [] as string[],
+  材料: {} as Record<string, number>,
+  行业: '锻造' as 行业,
+  模式: '参考' as '固定' | '参考',
+});
+
+/** 目标物品清单（背包/已装备里可改造的装备与道具） */
+const remodelTargetsList = computed(() => remodelTargets(store.playerSnapshot));
+const currentTarget = computed(() => remodelTargetsList.value.find(t => t.key === remodelForm.目标));
+const currentEffects = computed(() => (currentTarget.value ? remodelEffects(currentTarget.value.item) : []));
+const currentEffectValue = computed(() => currentEffects.value.find(e => e.name === remodelForm.效果)?.value);
+const currentNumbers = computed(() =>
+  remodelForm.操作 === '强化' && currentEffectValue.value !== undefined ? remodelNumbers(currentEffectValue.value) : [],
+);
+const currentTextFields = computed(() =>
+  remodelForm.操作 === '文字改写' && currentEffectValue.value !== undefined
+    ? remodelTextFields(currentEffectValue.value)
+    : [],
+);
+const currentMaterials = computed(() => {
+  const target = currentTarget.value;
+  if (!target || remodelForm.操作 === '文字改写') return [];
+  return remodelMaterials(store.playerSnapshot, store.codex, String(target.item.品质 ?? ''), target.path);
+});
+const 消耗数 = computed(() => (remodelForm.操作 === '强化' ? REMODEL_COST.强化 : REMODEL_COST.追加效果));
+const remodelBudgetInfo = computed(() => remodelBudget(store.playerSnapshot));
+const 预览材料文本 = computed(
+  () => store.remodelPreview?.costs.map(c => `${c.物品名}×${c.数量}`).join('、') || '无',
+);
+
+// 切换目标/操作时清空从属选择, 避免旧选项作用到新物品上
+watch(
+  () => [remodelForm.目标, remodelForm.操作] as const,
+  () => {
+    remodelForm.效果 = '';
+    remodelForm.文字字段 = '';
+    remodelForm.数值 = [];
+    remodelForm.材料 = {};
+  },
+);
+
+function previewText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+}
+
+async function onScanAbilities() {
+  await store.scanAbilities();
+}
+
+async function onRemodelPreview() {
+  const 材料 = Object.entries(remodelForm.材料)
+    .filter(([, qty]) => Number(qty) > 0)
+    .map(([物品名, 数量]) => ({ 物品名, 数量: Number(数量) }));
+  await store.remodelPrepare({
+    目标: remodelForm.目标,
+    操作: remodelForm.操作,
+    效果: remodelForm.效果 || undefined,
+    文字字段: remodelForm.文字字段 || undefined,
+    文字: remodelForm.文字,
+    数值: remodelForm.数值,
+    材料: 材料.length ? 材料 : undefined,
+    行业: remodelForm.行业,
+    模式: remodelForm.模式,
+  });
+}
+
+async function onRemodelCommit() {
+  await store.remodelCommit();
+}
 
 const ATTRS: Attr[] = ['STR', 'AGI', 'CON', 'PER'];
 const CATS = [...材料类别.filter(c => c !== '任意'), '未分类'];

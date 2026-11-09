@@ -9,10 +9,10 @@ import { rollDie, 归一位阶 } from '../dice';
 import type { MarketItemSnapshot } from '../market/priceTable';
 import { bagAdd, bagRemove, spendUP, type Bag } from '../market/settle';
 import {
-  autoPick, executeCraft, validateCraft, type CraftInput, type CraftOutcome,
+  autoPick, computeDC, executeCraft, validateCraft, type CraftInput, type CraftOutcome,
 } from './craft';
 import {
-  STANDARD_GOODS_RECIPES, TEMPLATE_RECIPES, blueprintItemName, isBlueprintName, 道具基准价, 启发式归类,
+  INDUSTRY_ATTR, STANDARD_GOODS_RECIPES, TEMPLATE_RECIPES, blueprintItemName, isBlueprintName, 行业列表, 道具基准价, 启发式归类,
   type MaterialCategory, type 材料档案条目, type 配方, type 配方库, type 图纸数据,
 } from './recipes';
 import { ARMOR_NAME, WEAPON_TABLE, armorStats, attrBonus, weaponStats, type ArmorSpectrum, type Attr } from './equipTables';
@@ -21,6 +21,17 @@ import {
 } from './blueprint';
 import { completeBlueprint, generateBlueprint, type DesignTarget } from './blueprintAI';
 import { resolveSkill } from './skillMatch';
+import {
+  CraftAbilitySchema, abilityScanPrompt, craftPolicyOf, sourceOf, validateAbilities,
+  type CraftAbility, type CraftPolicy,
+} from './abilities';
+import {
+  REMODEL_COST, REMODEL_MARK, REMODEL_QUALITIES, RemodelEffectSchema, remodelAllocate, remodelBudget, remodelEditDistance,
+  remodelEffectPrompt, remodelEffects, remodelScale, remodelTargets, remodelTextFields, remodelWasRewritten,
+  validateRemodelEffect,
+  type RemodelOperation, type RemodelOutcome, type RemodelPreview,
+} from './remodel';
+import { aiGenerate, extractJSON, getActiveCfg, useForumStore } from '../store';
 
 const CHAT_KEY = 'wxhl003_crafting';
 
@@ -249,6 +260,8 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
   const playerTier = ref('一阶');
   const playerUP = ref(0);
   const bag = ref<Bag>({});
+  /** 面板快照（改造目标/效果/预算等纯函数 UI 读它; syncFromMvu 时整体刷新） */
+  const playerSnapshot = ref<any>({});
   const lastOutcome = ref<CraftOutcome | null>(null);
   const lastError = ref('');
   const designing = ref(false);
@@ -293,6 +306,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     playerTier.value = String(r.c.头部?.阶位 ?? '一阶');
     playerUP.value = Number(r.c.经济?.UP ?? 0);
     bag.value = (r.c.背包 ?? {}) as Bag;
+    playerSnapshot.value = JSON.parse(JSON.stringify(r.c));
     lastError.value = '';
     return true;
   }
@@ -735,6 +749,382 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     }
   }
 
+  // ================================================================
+  // 工坊能力识别 + 改造（移植自 v9 R4 区）
+  // ================================================================
+  const ABILITY_CACHE_PREFIX = 'wxhl003_crafting_abilities_v1:';
+  const abilities = ref<CraftAbility[]>([]);
+  const abilitiesSavedAt = ref('');
+  const abilitiesError = ref('');
+  const scanningAbilities = ref(false);
+  /** 最近一次加载缓存时的聊天键; 换聊天后 refresh 才重读 */
+  let abilitiesScope = '';
+
+  function 当前聊天键(): string {
+    try {
+      if (typeof SillyTavern !== 'undefined') return SillyTavern.getCurrentChatId() || '';
+    } catch (_) {}
+    return '';
+  }
+
+  function abilityCacheKey(chatKey: string): string {
+    return ABILITY_CACHE_PREFIX + encodeURIComponent(chatKey);
+  }
+
+  /** 换聊天时从缓存重读能力表; 同聊天重复调用无副作用 */
+  function refreshAbilities(): void {
+    const key = 当前聊天键();
+    if (key === abilitiesScope) return;
+    abilitiesScope = key;
+    abilities.value = [];
+    abilitiesSavedAt.value = '';
+    abilitiesError.value = '';
+    if (!key) {
+      abilitiesError.value = '无法识别当前聊天，生效技能暂不可读取';
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(abilityCacheKey(key));
+      if (raw) {
+        const cache = JSON.parse(raw);
+        if (cache.version !== 1 || cache.chat !== key) throw new Error('缓存不属于当前聊天');
+        abilities.value = z.array(CraftAbilitySchema).parse(cache.abilities);
+        abilitiesSavedAt.value = String(cache.savedAt ?? '');
+      }
+    } catch (e: any) {
+      abilitiesError.value = '生效技能缓存读取失败，可重新调用 API：' + (e?.message ?? e);
+    }
+  }
+
+  /** AI 扫描当前面板的制作能力并缓存（按聊天隔离; 失败保留上次结果） */
+  async function scanAbilities(): Promise<boolean> {
+    refreshAbilities();
+    const key = 当前聊天键();
+    if (!key) {
+      abilitiesError.value = '请先打开一条可识别的聊天';
+      return false;
+    }
+    const cfg = getActiveCfg(useForumStore().settings);
+    if (!cfg.url || !cfg.apiKey) {
+      abilitiesError.value = '请先在终端设置中配置 API';
+      return false;
+    }
+    const r = readContractor();
+    if (!r) {
+      abilitiesError.value = '读不到当前契约者面板';
+      return false;
+    }
+    const player = JSON.parse(JSON.stringify(r.c));
+    const source = sourceOf(player);
+    scanningAbilities.value = true;
+    abilitiesError.value = '';
+    try {
+      const schema = z.object({ 能力: z.array(CraftAbilitySchema) });
+      const answer = await aiGenerate(cfg, abilityScanPrompt(player, source), {
+        name: 'craft_abilities',
+        value: JSON.parse(JSON.stringify(z.toJSONSchema(schema, { io: 'input' }))),
+      });
+      const list = validateAbilities(extractJSON(answer), source);
+      const cache = { version: 1, chat: key, savedAt: new Date().toISOString(), abilities: list };
+      localStorage.setItem(abilityCacheKey(key), JSON.stringify(cache));
+      if (当前聊天键() === key) {
+        abilities.value = list;
+        abilitiesSavedAt.value = cache.savedAt;
+      }
+      return true;
+    } catch (e: any) {
+      abilitiesError.value = '扫描未完成，已保留上次结果：' + String(e?.message ?? e).slice(0, 220);
+      return false;
+    } finally {
+      scanningAbilities.value = false;
+    }
+  }
+
+  /** 本行业当前生效的制作权限（能力表 + 角色阶位推导） */
+  function policyFor(industry: string): CraftPolicy {
+    refreshAbilities();
+    const r = readContractor();
+    return craftPolicyOf(r?.c ?? {}, abilities.value, industry);
+  }
+
+  const remodeling = ref(false);
+  const remodelPreview = ref<RemodelPreview | null>(null);
+  const remodelOutcome = ref<RemodelOutcome | null>(null);
+  const remodelError = ref('');
+  let remodelPlan: any = null;
+  let remodelRevision = 0;
+
+  function remodelClear(): void {
+    remodelRevision++;
+    remodelPlan = null;
+    remodelPreview.value = null;
+    remodelError.value = '';
+  }
+
+  /**
+   * 改造预览（只读, 不扣任何资源）。
+   * 文字改写按编辑距离扣属性点; 强化/追加效果消耗同品质素材, 并复用 validateCraft 的材料/技能校验。
+   */
+  async function remodelPrepare(input: {
+    目标: string;
+    操作: RemodelOperation;
+    效果?: string;
+    文字字段?: string;
+    文字?: string;
+    数值?: string[];
+    材料?: { 物品名: string; 数量: number }[];
+    行业?: string;
+    模式?: '固定' | '参考';
+  }): Promise<RemodelPreview | null> {
+    if (remodeling.value || designing.value || completing.value || uploading.value) return null;
+    remodelClear();
+    const draftRevision = remodelRevision;
+    remodelOutcome.value = null;
+    remodeling.value = true;
+    try {
+      refreshAbilities();
+      const r = readContractor();
+      const chatKey = 当前聊天键();
+      if (!r || !chatKey) throw new Error('无法读取当前聊天的契约者面板');
+      const player = JSON.parse(JSON.stringify(r.c));
+      const target = remodelTargets(player).find(x => x.key === input.目标);
+      if (!target) throw new Error('请选择当前持有的装备或道具');
+      const item = target.item;
+      const type = input.操作;
+      if (!['强化', '追加效果', '文字改写'].includes(type)) throw new Error('改造操作不合法');
+      if (
+        item.效果 !== undefined &&
+        item.效果 !== null &&
+        typeof item.效果 !== 'string' &&
+        (typeof item.效果 !== 'object' || Array.isArray(item.效果))
+      ) {
+        throw new Error('当前物品的效果结构不是词条字典或文本，本次未改动物品');
+      }
+      const plan: any = {
+        chat: chatKey,
+        mid: r.mid,
+        player,
+        target: target.path,
+        item: JSON.parse(JSON.stringify(item)),
+        type,
+        costs: [],
+        points: 0,
+        effect: input.效果,
+      };
+      const effects = remodelEffects(item);
+      const effect = effects.find(x => x.name === input.效果);
+      if (type !== '追加效果' && !effect) throw new Error('请先选择要处理的一条效果');
+
+      if (type === '文字改写') {
+        if (remodelWasRewritten(item)) throw new Error('这件物品已进行过文字改写，不能再次改写');
+        const field = remodelTextFields(effect!.value).find(x => x.id === input.文字字段);
+        if (!field) throw new Error('请选择要改写的文字字段');
+        const next = String(input.文字 ?? '');
+        if (!next.trim()) throw new Error('改写后的效果不能为空');
+        if (Array.from(next).length > 3000 || Array.from(field.text).length > 3000) throw new Error('单次改写文本最多3000字');
+        const budget = remodelBudget(player);
+        const count = remodelEditDistance(field.text, next);
+        if (!count) throw new Error('效果文字没有变化');
+        if (count > budget.characters) throw new Error(`改动${count}字，超过PER修正值提供的${budget.characters}字额度`);
+        if (count > budget.points) throw new Error(`自由属性点不足：改动${count}字需要${count}点，当前仅${budget.points}点`);
+        plan.before = effect!.value;
+        plan.after = JSON.parse(JSON.stringify(effect!.value));
+        if (field.path.length) _.set(plan.after, field.path, next);
+        else plan.after = next;
+        plan.points = count;
+        plan.characters = count;
+      } else {
+        const quality = String(item.品质 ?? '');
+        const tier = (归一位阶(item.阶位) ?? -1) + 1;
+        if (!(REMODEL_QUALITIES as readonly string[]).includes(quality) || tier < 1 || tier > 5) {
+          throw new Error('物品缺少有效品质或阶位');
+        }
+        const industry = String(input.行业 ?? '');
+        if (!(行业列表 as readonly string[]).includes(industry)) throw new Error('请选择对应制作行业');
+        const policy = policyFor(industry);
+        const maker = assembleMaker(player, industry, readSkillMap());
+        plan.costs = remodelAllocate(
+          player,
+          codex.value,
+          target.path,
+          quality,
+          REMODEL_COST[type as '强化' | '追加效果'],
+          input.材料,
+        );
+        // 虚拟配方: 用改造的消耗走一遍完整的制作前置校验（技能/材料/品质门槛）
+        const virtualRecipe: 配方 = {
+          名称: '工坊改造',
+          来源: '自定义',
+          行业: industry as 配方['行业'],
+          成品类型: '装备',
+          装备子类: '',
+          品质: (quality === '银色' ? '紫色' : quality) as 配方['品质'],
+          阶位: tier,
+          材料: [],
+          技能要求: { 分类: quality === '金色' || quality === '紫色' ? '高级' : '基础', 等级: quality === '白色' ? 1 : 3 },
+          批量上限: 1,
+          装备基础: '',
+          参照模板: '',
+          道具类型: '其他',
+          道具固定值: 0,
+          效果: [],
+        };
+        const virtual: CraftInput = {
+          配方: virtualRecipe,
+          阶位: tier,
+          子类型: '',
+          副属性: 'STR',
+          数量: 1,
+          核心材料: plan.costs,
+          辅料: [],
+          缺图纸: false,
+          图纸持有: true,
+          越阶材料: false,
+          劣质材料: false,
+          设施: facilityInfo(),
+          制作者: maker,
+        };
+        const reasons = validateCraft(virtual, (player.背包 ?? {}) as Bag, tier);
+        if (reasons.length) throw new Error(reasons[0]);
+        const facility = facilityInfo();
+        const modifiers = facility.修正 ? [{ 项: facility.标签, 值: facility.修正 }] : [];
+        plan.dc = computeDC((quality === '银色' ? '紫色' : quality) as any, tier, modifiers).最终 * 5;
+        plan.base = Math.max(...INDUSTRY_ATTR[industry as keyof typeof INDUSTRY_ATTR].map(attr => maker.基础属性[attr]));
+        plan.skill = maker.技能?.等级 ?? 0;
+        if (type === '强化') {
+          plan.before = effect!.value;
+          plan.after = remodelScale(effect!.value, input.数值 ?? [], 1.2);
+          plan.failure = remodelScale(effect!.value, input.数值 ?? [], 0.8);
+        } else {
+          const text = String(input.文字 ?? '');
+          if (!text.trim()) throw new Error('请填写希望追加的效果');
+          const cfg = getActiveCfg(useForumStore().settings);
+          if (!cfg.url || !cfg.apiKey) throw new Error('请先在终端设置中配置 API');
+          const mode = input.模式 === '固定' ? '固定' : '参考';
+          const answer = await aiGenerate(cfg, remodelEffectPrompt(item, industry, tier, text, mode, policy), {
+            name: 'craft_remodel_effect',
+            value: JSON.parse(JSON.stringify(z.toJSONSchema(RemodelEffectSchema, { io: 'input' }))),
+          });
+          const next = validateRemodelEffect(extractJSON(answer), tier, policy, mode, text);
+          let name = next.name;
+          let suffix = 2;
+          while (effects.some(existing => existing.name === name)) name = next.name + '·' + suffix++;
+          if (['__proto__', 'constructor', 'prototype'].includes(name)) throw new Error('效果名称不合法');
+          plan.effect = name;
+          plan.before = null;
+          plan.after = next.value;
+        }
+      }
+      if (remodelRevision !== draftRevision) throw new Error('输入已改变，请重新预览');
+      remodelPlan = plan;
+      remodelPreview.value = {
+        target: target.label,
+        type: plan.type,
+        effect: plan.effect,
+        before: plan.before,
+        after: plan.after,
+        failure: plan.failure,
+        costs: plan.costs.map((x: any) => ({ ...x })),
+        points: plan.points,
+        characters: plan.characters,
+        dc: plan.dc,
+        base: plan.base,
+        skill: plan.skill,
+        split: target.path[0] === '背包' && Number(item.数量 ?? 1) > 1,
+      };
+      return remodelPreview.value;
+    } catch (e: any) {
+      remodelError.value = String(e?.message ?? e).slice(0, 300);
+      return null;
+    } finally {
+      remodeling.value = false;
+    }
+  }
+
+  /** 提交改造: 重新校验存档快照 → 扣材料/属性点 → 写回 → 回读核对 */
+  async function remodelCommit(): Promise<RemodelOutcome | null> {
+    if (remodeling.value || designerBusy() || !remodelPlan) return null;
+    remodeling.value = true;
+    remodelError.value = '';
+    const plan = remodelPlan;
+    remodelPlan = null;
+    remodelPreview.value = null;
+    try {
+      const r = readContractor();
+      if (!r || 当前聊天键() !== plan.chat || r.mid !== plan.mid || !_.isEqual(JSON.parse(JSON.stringify(r.c)), plan.player)) {
+        throw new Error('角色面板或物品已变化，请重新预览');
+      }
+      const roll = plan.type === '文字改写' ? null : rollDie(20);
+      const score = roll === null ? null : roll + plan.base + plan.skill;
+      const success = roll === null || roll === 20 || (roll !== 1 && score >= plan.dc);
+      let bag = JSON.parse(JSON.stringify(r.c.背包 ?? {})) as Bag;
+      for (const cost of plan.costs) bag = bagRemove(bag, cost.物品名, cost.数量);
+      const item = JSON.parse(JSON.stringify(plan.item));
+      const change = success || plan.type === '强化';
+      let target: [string, string] = [...plan.target];
+      if (change) {
+        if (typeof item.效果 === 'string' && plan.type !== '追加效果') {
+          item.效果 = success ? plan.after : plan.failure;
+        } else {
+          if (typeof item.效果 === 'string') item.效果 = item.效果.trim() ? { 原有效果: item.效果 } : {};
+          if (!item.效果 || typeof item.效果 !== 'object') item.效果 = {};
+          item.效果[plan.effect] = success ? plan.after : plan.failure;
+        }
+        // 文字改写的一次性记录随物品描述走, 背包/装备两种形态都保留
+        if (plan.type === '文字改写') item.描述 = String(item.描述 ?? '') + (item.描述 ? '\n' : '') + REMODEL_MARK;
+        if (target[0] === '背包' && Number(item.数量 ?? 1) > 1) {
+          bag = bagRemove(bag, target[1], 1);
+          let name = String(item.名称 || target[1]) + '·改造';
+          let index = 2;
+          while (Object.hasOwn(bag, name)) name = String(item.名称 || target[1]) + '·改造' + index++;
+          item.名称 = name;
+          item.数量 = 1;
+          target = ['背包', name];
+        }
+        if (target[0] === '背包') (bag as any)[target[1]] = item;
+        else _.set(r.mvu, ['stat_data', '契约者', '装备', target[1]], item);
+      }
+      _.set(r.mvu, ['stat_data', '契约者', '背包'], bag);
+      const checks: [string[], unknown][] = [[['stat_data', '契约者', '背包'], bag]];
+      if (target[0] === '装备' && change) checks.push([['stat_data', '契约者', '装备', target[1]], item]);
+      if (plan.points) {
+        const free = Number(r.c.属性?.未分配属性点) - plan.points;
+        if (!Number.isFinite(free) || free < 0) throw new Error('自由属性点不足，请重新预览');
+        _.set(r.mvu, ['stat_data', '契约者', '属性', '未分配属性点'], free);
+        checks.push([['stat_data', '契约者', '属性', '未分配属性点'], free]);
+      }
+      await commit(r.mvu, r.mid, checks);
+      remodelOutcome.value = {
+        target: item.名称 || target[1],
+        type: plan.type,
+        success,
+        roll,
+        score,
+        dc: plan.dc,
+        effect: plan.effect,
+        before: plan.before,
+        after: change ? (success ? plan.after : plan.failure) : plan.before,
+        costs: plan.costs,
+        points: plan.points,
+      };
+      refreshAbilities();
+      syncFromMvu();
+      toastr.success(change ? `改造完成：${remodelOutcome.value.target}` : '改造失败，材料已消耗');
+      return remodelOutcome.value;
+    } catch (e: any) {
+      remodelError.value = String(e?.message ?? e).slice(0, 300);
+      toastr.error(remodelError.value);
+      return null;
+    } finally {
+      remodeling.value = false;
+    }
+  }
+
+  /** 其他制作流程是否占用中（改造与制作互斥, 避免同一次 MVU 写入打架） */
+  function designerBusy(): boolean {
+    return designing.value || completing.value || uploading.value;
+  }
+
   /** 删除配方：只动配方库（watchEffect 自动落盘），不走 MVU 写入；图纸已在上传时消耗，不退回 */
   function deleteRecipe(名称: string): void {
     if (!Object.hasOwn(配方库.value, 名称)) return;
@@ -746,8 +1136,14 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
   }
 
   return {
-    codex, 配方库, playerName, playerTier, playerUP, bag, lastOutcome, lastError, designing, completing, uploading,
+    codex, 配方库, playerName, playerTier, playerUP, bag, playerSnapshot, lastOutcome, lastError, designing, completing, uploading,
     allRecipes, 背包图纸, syncFromMvu, facilityInfo, matchMaterials, setCodex, doCraft,
     designBlueprint, completeBp, setBpTemplate, discardBp, uploadBp, deleteRecipe,
+    // 能力识别
+    abilities, abilitiesSavedAt, abilitiesError, scanningAbilities,
+    refreshAbilities, scanAbilities, policyFor,
+    // 工坊改造
+    remodeling, remodelPreview, remodelOutcome, remodelError,
+    remodelPrepare, remodelCommit, remodelClear,
   };
 });
