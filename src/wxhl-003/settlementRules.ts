@@ -1,5 +1,8 @@
 import { rollDie, 归一位阶, 晋升奖励前缀 } from './dice';
 import { CR区间 } from './crTable';
+import {
+  DropItemSchema, checkExistingDrops, dropDisplayText, dropWrites,
+} from './settlementValidation';
 
 /** 奖励文本里的三个数值 */
 export interface RewardNumbers { UP: number; EXP: number; RP: number }
@@ -46,14 +49,10 @@ const 击杀Schema = z.object({
   隐藏BOSS: z.coerce.number().int().min(0).prefault(0),
 }).prefault({});
 
-/** 掉落物品的一格。同名聚合由 `聚合掉落物品` 负责, 这里只管单条的形状 */
-const 掉落物品条目Schema = z.object({
-  名称: z.string().min(1),
-  品质: z.string().prefault('无'),
-  属性: z.string().prefault(''),
-  效果: z.string().prefault(''),
-  数量: z.coerce.number().int().min(1).prefault(1),
-});
+/** 掉落物品的一格。同名聚合由 `聚合掉落物品` 负责, 这里只管单条的形状。
+ *  v9 起升级为「装备（完整字段）/ 普通物品」二选一 —— 装备掉落会带齐数值字段入包,
+ *  归一与硬校验（残缺/投影、属性自洽、数量写法）见 settlementValidation.ts。 */
+const 掉落物品条目Schema = DropItemSchema;
 
 /** 掉落物品清单（**同名不合并** —— 聚合在 `聚合掉落物品` 一处做, 免得两条口径打架） */
 export const 掉落物品Schema = z.array(掉落物品条目Schema).prefault([]);
@@ -343,6 +342,8 @@ export interface SettlementSnapshot {
    * ⚠️ 掉落写入必须**累加**到它上面, 不能覆盖 —— 否则玩家原有的同名物品会被结算冲掉。
    */
   已有背包: Record<string, number>;
+  /** 背包完整快照（同名装备覆盖检查用; 旧调用方不提供时退化为只查数量） */
+  已有背包物品?: Record<string, any>;
   /**
    * 当前副本任务里的**全部**成就（含未达成的）—— 规则第九步要求公示「本次错过的成就达成条件」。
    * `状态` 是变量里的**原文**（`已达成` / `未达成`）: 2026-09-25 改后**完成与否只看它**,
@@ -513,20 +514,21 @@ const 无达成条件 = '（变量中未记录达成条件）';
 const 无说明 = '（变量中未记录说明）';
 
 /** 聚合后的掉落：物品名 → { 数量(已相加), 品质, 属性, 效果 } */
-type 聚合掉落 = Map<string, { 数量: number; 品质: string; 属性: string; 效果: string }>;
+type 聚合掉落 = Map<string, any>;
 
 /**
  * 掉落按**物品名**聚合（数量相加）。
  *
  * 面板与写入清单必须同源：AI 报两条同名掉落时, 逐条写会留下两行、而 `_.set` 只有一条路径 ——
  * 后写的那条静默覆盖前一条（1 把 + 2 把 变成 2 把）。先聚合再写, 才是「本次掉落了 3 把」。
+ * 同名不同属性的冲突由 `groupDrops` 在生成/写入两侧响亮拒绝, 这里只做展示聚合。
  */
 function 聚合掉落物品(掉落物品: SettlementGenResult['掉落物品']): 聚合掉落 {
   const 合: 聚合掉落 = new Map();
-  for (const d of 掉落物品) {
+  for (const d of 掉落物品 as any[]) {
     const 旧 = 合.get(d.名称);
     if (旧) 旧.数量 += d.数量;
-    else 合.set(d.名称, { 数量: d.数量, 品质: d.品质, 属性: d.属性, 效果: d.效果 });
+    else 合.set(d.名称, { ...d });
   }
   return 合;
 }
@@ -544,9 +546,7 @@ export function assembleSettlementPanel(
   快照: SettlementSnapshot,
 ): string {
   const 聚合 = 聚合掉落物品(ai.掉落物品);
-  const 掉落清单 = 聚合.size
-    ? [...聚合].map(([名, d]) => `${名}（${连接(d.品质, d.属性, d.效果)}）×${d.数量}`).join('；')
-    : '无';
+  const 掉落清单 = 聚合.size ? [...聚合].map(([, d]) => dropDisplayText(d)).join('；') : '无';
 
   // 完成与否拿 `ai` 的名单去比对 `快照` 里**全部**的成就/隐藏任务 —— 缺清单时退化为空, 不假装有
   const 已达成名 = new Set(ai.达成的成就 ?? []);
@@ -707,11 +707,13 @@ export function buildSettlementWrites(
 
   // ── 掉落（规则第八步）────────────────────────────────────────────────
   // 同名掉落**先聚合再写**, 且累加到背包里已有的数量上 —— `_.set` 是覆盖语义:
-  // 直接写本次数量会把玩家原有的同名物品冲掉（原有 3 把 + 掉落 1 把 应得 4 把, 不是 1 把）
-  for (const [名, d] of 聚合掉落物品(ai.掉落物品)) {
-    记(['背包', 名, '数量'], (快照.已有背包?.[名] ?? 0) + d.数量);
-    记(['背包', 名, '描述'], `${d.品质}｜${d.属性}｜${d.效果}`);
-  }
+  // 直接写本次数量会把玩家原有的同名物品冲掉（原有 3 把 + 掉落 1 把 应得 4 把, 不是 1 把）。
+  // 写整件物品（v9 口径: 装备的数值字段也要入包, 而不是只剩一行描述）;
+  // 同名装备与背包已有那件逐字段不一致时拒绝覆盖（checkExistingDrops）。
+  const 掉落 = ai.掉落物品 as unknown;
+  // 完整背包快照缺席时（旧调用方/测试）只做聚合与累加; 数量漂移检查需要它才能逐字段比对
+  if (快照.已有背包物品 !== undefined) checkExistingDrops(掉落, 快照.已有背包物品, 快照.已有背包);
+  for (const write of dropWrites(掉落, 快照.已有背包)) 记(write.路径, write.值);
 
   // ── 副本资料清除（规则第十一步）──────────────────────────────────────
   for (const k of ['其他契约者', '副本角色', '其他契约者名单', '固有角色名单']) 记([k], {});

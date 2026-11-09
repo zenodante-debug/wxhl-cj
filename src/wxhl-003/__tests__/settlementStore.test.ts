@@ -328,7 +328,7 @@ describe('结算两阶段 · 阶段一纯脚本 / 阶段二只生成物品', () 
 
     expect(await store.generateItems()).toBe(true);
     const p = store.settlement!;
-    expect(p.掉落物品).toEqual([{ 名称: '血刃', 品质: '金色', 属性: 'STR+5', 效果: '流血', 数量: 1 }]);
+    expect(p.掉落物品).toEqual([{ 名称: '血刃', 品质: '金色', 属性: 'STR+5', 效果: '流血', 数量: 1, 类型: '道具', 描述: '' }]);
     expect(p.面板).toContain('## 掉落清单: 血刃（金色｜STR+5｜流血）×1');
     expect(p.结算空间提示词).toContain('你要补写：称号 与 副本经历');
 
@@ -371,7 +371,7 @@ describe('结算两阶段 · 阶段一纯脚本 / 阶段二只生成物品', () 
       '{"掉落物品":[{"名称":"第二把血刃","品质":"紫色","属性":"AGI+3","效果":"穿刺","数量":2}]}');
     expect(await store.generateItems()).toBe(true);
 
-    expect(p.掉落物品).toEqual([{ 名称: '第二把血刃', 品质: '紫色', 属性: 'AGI+3', 效果: '穿刺', 数量: 2 }]);
+    expect(p.掉落物品).toEqual([{ 名称: '第二把血刃', 品质: '紫色', 属性: 'AGI+3', 效果: '穿刺', 数量: 2, 类型: '道具', 描述: '' }]);
     // 阶段一的一切原样: 同一个对象、同一个数、同一份清单
     expect(store.settlement!.计算结果).toBe(结果);
     expect(store.settlement!.完成清单).toBe(清单);

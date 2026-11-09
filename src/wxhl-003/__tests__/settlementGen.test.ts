@@ -27,7 +27,9 @@ describe('buildItemGenPrompt', () => {
 
   it('只回 JSON: 结构里只有「掉落物品」一个字段', () => {
     expect(p).toContain('只返回一个 JSON 对象, 不要 markdown 代码块, 不要任何解释文字');
-    expect(p).toContain('"掉落物品": [ { "名称": "字符串", "品质": "字符串", "属性": "字符串", "效果": "字符串", "数量": 1 } ]');
+    expect(p).toContain('"掉落物品": [');
+    expect(p).toContain('"类型": "武器/防具/饰品"');
+    expect(p).toContain('"类型": "消耗品/材料/技能书/卷轴/职业书/钥匙/图纸/道具/其他"');
   });
 
   it('新口径: 点名「不要输出评价 / 称号 / 史诗记录 / 完成名单」', () => {

@@ -41,6 +41,7 @@ import {
   type TaggedOverrides,
 } from './dungeonTagged';
 import { 基准等级, 生机评估 } from './crTable';
+import { validateDrops, validateDungeonRewards } from './settlementValidation';
 import {
   DungeonGenResultSchema,
   assemblePanelText,
@@ -2735,6 +2736,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         名称: 剥离成就前缀(a.名称),
         难度: 剥离成就前缀(a.难度),
       }));
+      // 奖励名预检: 残缺/投影/带不出副本的物品在生成阶段就拒绝（v9 R2）
+      validateDungeonRewards(parsed as any);
       // 软校验: 事件点名的人必须在名单里。**只报警、不阻断**（照本项目「宁可难看也不圆上」的口径）。
       // **先排除契约者本人** —— 他既不在「其他契约者」也不在「固有角色」里, 而事件正文常用
       // 「{{user}}」指代他, AI 偶尔会把他列进「事件点名角色」。那是**误报**:
@@ -3302,6 +3305,8 @@ function readSettlementSnapshot(): SettlementSnapshot | null {
   for (const [名, 条目] of Object.entries((c.背包 ?? {}) as Record<string, any>)) {
     if (条目 && typeof 条目 === 'object') 已有背包[名] = 取数字((条目 as any).数量);
   }
+  // 完整背包快照: 同名装备覆盖检查要逐字段比对（v9 R2）, 只给数量不够
+  const 已有背包物品 = JSON.parse(JSON.stringify(c.背包 ?? {})) as Record<string, any>;
 
   // ── 成就 / 隐藏任务 / 支线的**全量**清单（含未达成 / 未触发 / 未完成）──────────
   // 规则第九步要公示「本次错过的」, 所以不能只留已完成的那几条。
@@ -3361,6 +3366,8 @@ function readSettlementSnapshot(): SettlementSnapshot | null {
     旧资格分: 取数字(c.资格分),
     任务奖励,
     已有背包,
+    已有背包物品,
+    任务奖励,
     成就清单,
     隐藏任务清单,
     支线清单,
@@ -3754,8 +3761,10 @@ export const useSettlementStore = defineStore('settlement', () => {
       // 反过来, `extractJSON` 失败仍照旧抛错 —— 那是「AI 根本没回 JSON」, 与「回了但没有物品」不是一回事。
       // 抛错时**不动**旧物品（下面这行赋值在 parse 之后）—— 一次坏回复不该把上一次的掉落抹掉。
       const 物品 = SettlementItemsSchema.parse(extractJSON(raw));
+      // 归一 + 硬校验（v9 R2）: 残缺/投影物品、装备缺字段、属性自洽、数量写法不合法 → 整批拒绝
+      const 掉落 = validateDrops(物品.掉落物品);
 
-      预览.掉落物品 = 物品.掉落物品;   // 重跑即整块替换 = 重掷物品
+      预览.掉落物品 = 掉落 as any;   // 重跑即整块替换 = 重掷物品
       const 判定 = 由预览组装判定(预览);
       预览.面板 = assembleSettlementPanel(预览.计算结果, 判定, 预览.快照);
       预览.结算空间提示词 = buildSettlementEnterPrompt(预览.计算结果, 判定, 预览.快照);
