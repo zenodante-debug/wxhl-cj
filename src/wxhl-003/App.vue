@@ -3267,6 +3267,29 @@ let dsx = 0,
 function cl(n: number, lo: number, hi: number) {
   return Math.max(lo, Math.min(hi, n));
 }
+
+// 悬浮球拖动: mousemove/touchmove 只记待提交坐标, 由 rAF 合帧提交到 ref（v9 R7）。
+// 高频事件直写 ref 会让 Vue 在每一帧都重算样式; 合帧后每帧最多提交一次。
+let dragFrame: number | null = null;
+let dragPoint: { right: number; bottom: number } | null = null;
+function flushDragFrame() {
+  dragFrame = null;
+  if (!dragPoint) return;
+  const point = dragPoint;
+  dragPoint = null;
+  btnRight.value = cl(point.right, 0, getVW() - 64);
+  btnBottom.value = cl(point.bottom, 0, getVH() - 64);
+}
+function moveDrag(right: number, bottom: number) {
+  dragPoint = { right, bottom };
+  if (dragFrame === null) dragFrame = requestAnimationFrame(flushDragFrame);
+}
+function endDragFrame() {
+  if (dragFrame !== null) cancelAnimationFrame(dragFrame);
+  dragFrame = null;
+  flushDragFrame();
+}
+
 function onDragStart(e: MouseEvent) {
   if (isMobileLayout()) return; // 手机端拖动交给 mobile-compat（指针捕获）
   if (e.button !== 0) return;
@@ -3286,14 +3309,12 @@ function onDragMove(e: MouseEvent) {
     isDragging.value = true;
     syncBtnFromRect();
   }
-  if (hasMoved) {
-    btnRight.value = cl(dor + dx, 0, getVW() - 64);
-    btnBottom.value = cl(dob + dy, 0, getVH() - 64);
-  }
+  if (hasMoved) moveDrag(dor + dx, dob + dy);
 }
 function onDragEnd() {
   pageDoc.removeEventListener('mousemove', onDragMove);
   pageDoc.removeEventListener('mouseup', onDragEnd);
+  endDragFrame();
   isDragging.value = false;
   if (hasMoved) {
     userDragged.value = true;
@@ -3324,12 +3345,12 @@ function onTouchMove(e: TouchEvent) {
   }
   if (hasMoved) {
     e.preventDefault();
-    btnRight.value = cl(dor + dx, 0, getVW() - 64);
-    btnBottom.value = cl(dob + dy, 0, getVH() - 64);
+    moveDrag(dor + dx, dob + dy);
   }
 }
 function onTouchEnd() {
   if (isMobileLayout()) return; // 手机端点按打开由 mobile-compat 统一触发（__WXHL_OPEN_PHONE__）
+  endDragFrame();
   isDragging.value = false;
   if (hasMoved) {
     userDragged.value = true;
