@@ -1879,6 +1879,26 @@
                     {{ dungeonGenStore.generatingEnemies ? '生成中...' : '敌人生成' }}
                   </button>
                 </div>
+
+                <!-- UP 兑换副本通用货币（100 UP = 1, 单向） -->
+                <div class="dc-actions exchange-row">
+                  <span class="set-hint">兑换「{{ dungeonGenStore.current.result.副本名称 }}」通用货币</span>
+                  <input
+                    v-model.number="exchangeQty"
+                    class="cp-input exchange-input"
+                    type="number"
+                    min="1"
+                    placeholder="数量"
+                  />
+                  <span class="set-hint">花费 {{ exchangeCost }} UP</span>
+                  <button
+                    class="confirm-btn modify"
+                    :disabled="dungeonGenStore.writing || !exchangeQty || exchangeQty <= 0"
+                    @click="onExchangeCurrency"
+                  >
+                    兑换
+                  </button>
+                </div>
               </div>
 
               <div v-if="dungeonGenStore.rolledDungeons.length > 1" class="roll-section">
@@ -2474,7 +2494,7 @@ import {
   归一位阶,
   type BuildOverrides,
 } from './dice';
-import { ALIGNMENTS } from './dungeonRules';
+import { ALIGNMENTS, CURRENCY_PER_UP } from './dungeonRules';
 import { clamp固有角色等级 } from './dungeonRules';
 import { 剥离成就前缀 } from './achievementText';
 import {
@@ -2990,6 +3010,15 @@ async function onCopySettlementPanel() {
 const ACHIEVEMENT_TIERS = ['★ 探索级', '★★ 挑战级', '★★★ 破局级', '★★★★ 史诗级', '★★★★★ 传说级', '★★★★★★ 世界天花板'];
 const playerLevel = ref(1);
 
+// ============ UP 兑换副本通用货币 ============
+const exchangeQty = ref<number | null>(null);
+const exchangeCost = computed(() => (exchangeQty.value && exchangeQty.value > 0 ? exchangeQty.value * CURRENCY_PER_UP : 0));
+async function onExchangeCurrency() {
+  if (!exchangeQty.value || exchangeQty.value <= 0) return;
+  await dungeonGenStore.exchangeDungeonCurrency(exchangeQty.value);
+  exchangeQty.value = null;
+}
+
 async function onWriteDungeon(id: number) {
   await dungeonGenStore.writeToSave(id);
 }
@@ -3002,8 +3031,7 @@ function onRerollDungeonGen() {
 }
 
 /** 复制 <Panel Enhancement> 面板文本, 用于贴给别人或存底 */
-async function onCopyPanel(entry: { panelText?: string }) {
-  if (!entry?.panelText) {
+async function onCopyPanel(entry: { panelText?: string }) {  if (!entry?.panelText) {
     toastr.info('还没有面板文本');
     return;
   }
@@ -6257,6 +6285,13 @@ onUnmounted(() => {
 .align-cell:disabled {
   opacity: 0.5;
   cursor: default;
+}
+.exchange-row {
+  align-items: center;
+  gap: 6px;
+}
+.exchange-input {
+  width: 80px;
 }
 .roll-row {
   display: grid;

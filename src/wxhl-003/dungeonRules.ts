@@ -138,6 +138,14 @@ export type Alignment = (typeof ALIGNMENTS)[number];
 /** 默认偏向（未选）: 绝对中立 —— 此值不注入 prompt（等价于没有该约束） */
 export const 默认阵营偏向: Alignment = '绝对中立';
 
+/** UP → 副本通用货币的兑换比例（100 UP = 1 货币, 单向） */
+export const CURRENCY_PER_UP = 100;
+
+/** 副本通用货币的背包物品名: 按副本名区分, 避免不同副本的货币合并堆叠 */
+export function currencyItemName(副本名称: string): string {
+  return `通用货币（${副本名称}）`;
+}
+
 /** 军衔档位序列（与世界书《军衔系统》一致）: 下标+1 即档位（列兵=1 … 元帅=8） */
 export const RANK_TIERS = ['列兵', '上士', '少尉', '少校', '上校', '准将', '中将', '元帅'] as const;
 

@@ -53,6 +53,8 @@ import {
   type Alignment,
   type DungeonGenResult,
   type PlayerBrief,
+  CURRENCY_PER_UP,
+  currencyItemName,
 } from './dungeonRules';
 import { buildDungeonPrompt, buildEnterPrompt, buildEnemyPrompt } from './dungeonGen';
 import { buildEventSection } from './dungeonEvents';
@@ -3044,6 +3046,65 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     }
   }
 
+  /** 兑换副本通用货币: 100 UP = 1 货币（单向）, 写入背包同名物品并回读校验 */
+  async function exchangeDungeonCurrency(数量: number): Promise<boolean> {
+    const entry = current.value;
+    if (!entry?.result) {
+      lastError.value = '请先生成副本（货币名按副本名区分）';
+      return false;
+    }
+    if (!Number.isInteger(数量) || 数量 <= 0) {
+      lastError.value = '兑换数量必须是正整数';
+      return false;
+    }
+    const 花费 = 数量 * CURRENCY_PER_UP;
+    const 物品名 = currencyItemName(entry.result.副本名称);
+    try {
+      await waitGlobalInitialized('Mvu');
+      let message_id: number | 'latest' = -1;
+      try {
+        const mid = typeof getCurrentMessageId === 'function' ? getCurrentMessageId() : -1;
+        if (mid && mid !== -1) message_id = mid;
+      } catch (_) {}
+      const mvu = Mvu.getMvuData({ type: 'message', message_id });
+      const 契约者 = _.get(mvu, ['stat_data', '契约者']);
+      if (!契约者) throw new Error('读不到当前存档（契约者不存在）');
+      const 现UP = Number(_.get(契约者, ['经济', 'UP']) ?? 0);
+      if (现UP < 花费) {
+        lastError.value = `UP 不足：需要 ${花费}，现有 ${现UP}`;
+        toastr.error(lastError.value);
+        return false;
+      }
+      _.set(mvu, ['stat_data', '契约者', '经济', 'UP'], 现UP - 花费);
+      const 背包路径 = ['stat_data', '契约者', '背包', 物品名];
+      const 现有 = _.get(mvu, 背包路径) as any;
+      const 新数量 = (Number(现有?.数量) || 0) + 数量;
+      _.set(mvu, 背包路径, {
+        名称: 物品名,
+        类型: '材料',
+        品质: '白色',
+        数量: 新数量,
+        描述: `${entry.result.副本名称} 的通用基础货币（100 UP = 1，单向兑换）`,
+        效果: {},
+      });
+      await Mvu.replaceMvuData(mvu, { type: 'message', message_id });
+      // 回读校验: 与 writeToSave 同口径 —— 未生效不谎报成功
+      const 回读 = Mvu.getMvuData({ type: 'message', message_id });
+      if (Number(_.get(回读, [...背包路径, '数量'])) !== 新数量) {
+        throw new Error('写入未生效: 背包里没有出现兑换的货币（字段名与存档 schema 不匹配）');
+      }
+      if (Number(_.get(回读, ['stat_data', '契约者', '经济', 'UP'])) !== 现UP - 花费) {
+        throw new Error('写入未生效: UP 余额与扣款结果不符');
+      }
+      toastr.success(`已兑换 ${数量} 个「${物品名}」（-${花费} UP）`);
+      return true;
+    } catch (e: any) {
+      lastError.value = e?.message || '兑换失败';
+      toastr.error('兑换失败: ' + lastError.value);
+      return false;
+    }
+  }
+
   /** 修复作用域: 当前聊天 + 目标楼层。备份键与写回都锁定它, 跨聊天不会串 */
   function 敌人修复作用域(): { chatId: string; message_id: number | 'latest' } {
     let chatId = '';
@@ -3252,6 +3313,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     toggleDungeonRuleModule,
     阵营偏向,
     setAlignment,
+    exchangeDungeonCurrency,
     reroll,
     writeToSave,
     fillInput,
