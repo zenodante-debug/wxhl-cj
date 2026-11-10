@@ -1632,6 +1632,22 @@
                 <span class="set-hint">按赛季/周期/阶位判定本轮生效的事件，其优先级高于骰值与自选</span>
               </div>
               <div class="cp-field">
+                <span class="cp-label">阵营偏向</span>
+                <div class="align-grid">
+                  <button
+                    v-for="a in ALIGNMENTS"
+                    :key="a"
+                    class="align-cell"
+                    :class="{ active: dungeonGenStore.阵营偏向 === a }"
+                    :disabled="dungeonGenStore.rolling || dungeonGenStore.generating"
+                    @click="dungeonGenStore.setAlignment(a)"
+                  >
+                    {{ a }}
+                  </button>
+                </div>
+                <span class="set-hint">指导任务派发与阵营分配；跟聊天走，不写变量</span>
+              </div>
+              <div class="cp-field">
                 <label class="cp-label cp-label-check">
                   <input v-model="mateEnabled" type="checkbox" :disabled="(playerCR ?? 0) <= 4 || dungeonGenStore.rolling || dungeonGenStore.generating" />
                   匹配同人契约者
@@ -2458,6 +2474,7 @@ import {
   归一位阶,
   type BuildOverrides,
 } from './dice';
+import { ALIGNMENTS } from './dungeonRules';
 import { clamp固有角色等级 } from './dungeonRules';
 import { 剥离成就前缀 } from './achievementText';
 import {
@@ -6214,6 +6231,30 @@ onUnmounted(() => {
   border-color: #6f6657;
 }
 .roll-rule-toggle:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.align-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  flex: 1;
+}
+.align-cell {
+  padding: 4px 2px;
+  font-size: 11px;
+  color: #d8c9a8;
+  background: rgba(48, 41, 31, 0.7);
+  border: 1px solid #6f6657;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.align-cell.active {
+  color: #eadcfb;
+  background: rgba(112, 69, 160, 0.35);
+  border-color: #aa8bd3;
+}
+.align-cell:disabled {
   opacity: 0.5;
   cursor: default;
 }

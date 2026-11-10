@@ -120,6 +120,24 @@ export const DungeonGenResultSchema = z.object({
 
 export type DungeonGenResult = z.output<typeof DungeonGenResultSchema>;
 
+/** 阵营九宫格（玩家阵营偏向; 副本生成的任务派发与阵营分配按它指导） */
+export const ALIGNMENTS = [
+  '守序善良',
+  '中立善良',
+  '混乱善良',
+  '守序中立',
+  '绝对中立',
+  '混乱中立',
+  '守序邪恶',
+  '中立邪恶',
+  '混乱邪恶',
+] as const;
+
+export type Alignment = (typeof ALIGNMENTS)[number];
+
+/** 默认偏向（未选）: 绝对中立 —— 此值不注入 prompt（等价于没有该约束） */
+export const 默认阵营偏向: Alignment = '绝对中立';
+
 export interface PlayerBrief {
   姓名: string;
   等级: number;

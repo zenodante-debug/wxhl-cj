@@ -48,6 +48,9 @@ import {
   mapToVariables,
   点名缺席者,
   剥离成就前缀,
+  ALIGNMENTS,
+  默认阵营偏向,
+  type Alignment,
   type DungeonGenResult,
   type PlayerBrief,
 } from './dungeonRules';
@@ -2364,6 +2367,8 @@ export interface RolledDungeon {
   同人性别?: '男' | '女' | '不限';
   /** 每轮单独选: 是否读取并注入 EJS 动态事件。**默认开** */
   事件开关?: boolean;
+  /** 掷骰那一刻的阵营偏向快照（同 同人开关 的理由: 生成只读条目, 不看面板当前值） */
+  阵营偏向?: Alignment;
   /** 本次渲染出的生效事件名（由 generate 写入, 供界面展示） */
   触发的动态事件?: string[];
   /**
@@ -2444,6 +2449,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       if (chat) raw = JSON.parse(localStorage.getItem(规则偏好键(chat)) || 'null');
     } catch (_) {}
     dungeonRuleConfig.value = normalizeDungeonRuleConfig(raw);
+    refreshAlignment();
   }
 
   function 保存DungeonRuleConfig(): void {
@@ -2451,6 +2457,34 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     if (!chat || chat !== 规则偏好已载入聊天) return;
     try {
       localStorage.setItem(规则偏好键(chat), JSON.stringify(dungeonRuleConfig.value));
+    } catch (_) {}
+  }
+
+  /** 阵营偏向（九宫格）: 与规则偏好同聊天作用域, localStorage 独立键 */
+  const 阵营偏向 = ref<Alignment>(默认阵营偏向);
+
+  function 偏向键(聊天id: string): string {
+    return 'wxhl003_alignment_v1:' + encodeURIComponent(聊天id);
+  }
+
+  function refreshAlignment(): void {
+    const chat = 当前聊天id();
+    try {
+      const raw = chat ? localStorage.getItem(偏向键(chat)) : null;
+      阵营偏向.value = (ALIGNMENTS as readonly string[]).includes(String(raw)) ? (raw as Alignment) : 默认阵营偏向;
+    } catch (_) {
+      阵营偏向.value = 默认阵营偏向;
+    }
+  }
+
+  /** 玩家选阵营偏向: 白名单校验后按聊天落盘 */
+  function setAlignment(value: Alignment): void {
+    if (!(ALIGNMENTS as readonly string[]).includes(value)) return;
+    阵营偏向.value = value;
+    const chat = 当前聊天id();
+    if (!chat) return;
+    try {
+      localStorage.setItem(偏向键(chat), value);
     } catch (_) {}
   }
 
@@ -2602,6 +2636,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         同人性别: 同人.性别,
         事件开关: 事件, // 默认开（用户 2026-09-25 拍板）
         晋升试炼: player.晋升试炼, // 掷骰时的快照, 见 RolledDungeon.晋升试炼
+        阵营偏向: 阵营偏向.value,
       };
       rolledDungeons.value.unshift(entry);
     } catch (e: any) {
@@ -2655,6 +2690,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         同人性别: 同人.性别,
         事件开关: 事件,
         晋升试炼: player.晋升试炼, // 掷骰时的快照, 见 RolledDungeon.晋升试炼
+        阵营偏向: 阵营偏向.value,
       };
       rolledDungeons.value.unshift(entry);
     } catch (e: any) {
@@ -2724,6 +2760,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
           同人契约者: { 开关: entry.同人开关 ?? false, 性别: entry.同人性别 ?? '不限' },
           动态事件段,
           晋升试炼: player.晋升试炼,
+          阵营偏向: entry.阵营偏向 ?? 默认阵营偏向,
           // 规则版本取**条目掷骰时**的快照（build.规则版本/模块开关）, 不看界面当前设置 ——
           // 与同人/事件开关同款: 条目一旦掷出, 生成必须按它自己的规则版本走。
           规则配置: dungeonRuleConfigFromRecord(entry),
@@ -3210,6 +3247,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     refreshDungeonRuleConfig,
     toggleDungeonRuleMode,
     toggleDungeonRuleModule,
+    阵营偏向,
+    setAlignment,
     reroll,
     writeToSave,
     fillInput,
