@@ -98,12 +98,12 @@ export function dungeonRuleFields(mode: DungeonRuleMode): DungeonRuleField[] {
       { key: '时间限制', label: '时间限制', sides: 12 },
     ];
   }
-  // 7-6（里番向）默认禁用, 不进自选与随机表
-  const 标签选项 = TAGGED_TAGS.filter(tag => tag.id !== '7-6').map(tag => tag.id + ' ' + tag.label);
+  // 世界书 10.3: 7-6 已解禁（强制和平 + 玩家主角 + 不匹配其他队友）
+  const 标签选项 = TAGGED_TAGS.map(tag => tag.id + ' ' + tag.label);
   return [
     { key: '副本类型', label: '副本类型', sides: 4 },
-    { key: '题材大类', label: '题材大类', values: TAGGED_THEMES, sides: 14 },
-    { key: '媒介来源', label: '媒介来源', values: TAGGED_MEDIA, sides: 20 },
+    { key: '题材大类', label: '题材大类', values: TAGGED_THEMES, sides: 13 },
+    { key: '媒介来源', label: '媒介来源', values: TAGGED_MEDIA, sides: 21 },
     { key: '来源地域', label: '来源地域', values: TAGGED_REGIONS, sides: 12 },
     { key: 'IP热度', label: 'IP热度', sides: 40 },
     { key: '核心特色标签', label: '核心特色标签', values: 标签选项, tag: true },
@@ -137,7 +137,7 @@ export function drawTaggedTag(primary?: string): { tag: TaggedTag; skipped: stri
   for (let attempt = 0; attempt < 100; attempt++) {
     const id = rollDie(10) + '-' + rollDie(10);
     const exclusive = primary && ((primary === '2-5' && id === '2-6') || (primary === '2-6' && id === '2-5'));
-    if (id === '7-6' || id === primary || exclusive) {
+    if (id === primary || exclusive) {
       skipped.push(id);
       continue;
     }
@@ -168,6 +168,8 @@ function finalize(
   const records = inputRecords.filter(record => record.标签 !== '副本类型（日常规则覆盖）');
   const 标签骰 = Number(build.核心特色标签骰 ?? 0);
   const 是日常副本 = config.mode === 'legacy' && dungeonRuleEnabled(config, '核心特色标签') && 标签骰 >= 41;
+  // 世界书 10.3: 主标签 7-6 解禁后的语义 = 强制和平 + 玩家主角 + 不匹配其他契约者
+  const 标签76 = config.mode === 'tagged' && build.主标签编号 === '7-6';
   const 类型骰 = build.副本类型骰 ?? 0;
   const initial: BuildRoll['副本类型'] =
     build.是新手副本 || !dungeonRuleEnabled(config, '副本类型')
@@ -181,9 +183,12 @@ function finalize(
   if (被覆盖) {
     records.push({ 标签: '副本类型（日常规则覆盖）', 表达式: '规则 §6', 骰值: 标签骰, 映射: '日常副本强制视为和平' });
   }
+  if (标签76 && initial !== '和平') {
+    records.push({ 标签: '副本类型（标签7-6覆盖）', 表达式: '规则 7-6', 骰值: '7-6', 映射: '强制和平，不匹配其他契约者' });
+  }
   build.是日常副本 = 是日常副本;
   build.副本类型被日常规则覆盖 = 被覆盖 || undefined;
-  build.副本类型 = 是日常副本 ? '和平' : initial;
+  build.副本类型 = 是日常副本 || 标签76 ? '和平' : initial;
   build.规则版本 = config.mode;
   build.模块开关 = { ...config.enabled };
   return { build, records };
@@ -328,7 +333,7 @@ export function applyTaggedOverrides(
     let mapping = choice;
     if (field.tag) {
       const tag = TAGGED_TAGS.find(t => t.id === choice.split(' ')[0]);
-      if (!tag || tag.id === '7-6') throw new Error('该标签未启用');
+      if (!tag) throw new Error('该标签不在当前规则的骰表中');
       mapping = tag.label;
       骰值 = (tag.category - 1) * 10 + tag.detail;
       if (field.key === '核心特色标签') build.主标签编号 = tag.id;
@@ -405,7 +410,8 @@ export function composeDungeonRulePrompt(
       ? '本次没有时间限制，禁止另设强制通关倒计时；局部剧情事件可有自身时间进程。\n'
       : '') +
     (config.mode === 'tagged'
-      ? '新版取消独立时代骰，时代与力量层级按锁定 IP 原作；副本类型优先于主副标签，标签优先于副模块。标签冲突时副标签降为局部或支线元素。7-6 默认禁用。\n本次由 GM 从符合已启用条件的真实 IP 中指定并锁定一个；无真实匹配时明确报错，不得捏造 IP 或擅改锁定骰。标签所列作品是示例，并非唯一候选。\n'
+      ? '新版取消独立时代骰，时代与力量层级按锁定 IP 原作；副本类型优先于主副标签，标签优先于副模块。标签冲突时副标签降为局部或支线元素。\n本次由 GM 从符合已启用条件的真实 IP 中指定并锁定一个；无真实匹配时明确报错，不得捏造 IP 或擅改锁定骰。标签所列作品是示例，并非唯一候选。\n' +
+        (build.主标签编号 === '7-6' ? '特色主标签为 7-6：本次强制和平，不匹配其他契约者（契约者名单只含玩家本人）。\n' : '')
       : '') +
     '生效的动态事件、玩家手填世界观与队友的既有优先级继续适用。数值与奖励读取锁定记录。只返回小手机要求的完整 JSON，面板标签由小手机统一生成。\n\n';
   return priority + prompt;

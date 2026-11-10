@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DUNGEON_GENERATION_RULES } from '../data';
 import { FEATURE_TAGS, rollBuild } from '../dice';
 import {
@@ -26,14 +26,22 @@ const 关 = (mode: 'tagged' | 'legacy', ...keys: string[]): DungeonRuleConfig =>
 };
 
 describe('带标签版常量', () => {
-  it('100 项标签 / 14 题材 / 20 媒介 / 12 地域, 7-6 在表内', () => {
+  it('100 项标签 / 13 题材 / 21 媒介 / 12 地域, 7-6 在表内', () => {
     expect(TAGGED_TAGS).toHaveLength(100);
-    expect(TAGGED_THEMES).toHaveLength(14);
-    expect(TAGGED_MEDIA).toHaveLength(20);
+    expect(TAGGED_THEMES).toHaveLength(13); // 世界书 10.3: 题材移除「轻小说」
+    expect(TAGGED_THEMES).not.toContain('轻小说');
+    expect(TAGGED_MEDIA).toHaveLength(21); // 世界书 10.3: 媒介末尾加「轻小说」
+    expect(TAGGED_MEDIA.at(-1)).toBe('轻小说');
     expect(TAGGED_REGIONS).toHaveLength(12);
     expect(TAGGED_TAGS.some(t => t.id === '7-6')).toBe(true);
-    expect(TAGGED_DUNGEON_RULES).toContain('带标签版');
     expect(TAGGED_DUNGEON_RULES).toContain('{{roll:');
+  });
+
+  it('规则文本与世界书 10.3 一致: 含「核心规则」禁战术物品, 标签示例已删', () => {
+    expect(TAGGED_DUNGEON_RULES).toContain('禁止一切“战术xx”的物品');
+    expect(TAGGED_DUNGEON_RULES).not.toContain('知名：生化危机');
+    expect(TAGGED_DUNGEON_RULES).toContain('题材大类（D13');
+    expect(TAGGED_DUNGEON_RULES).toContain('媒介来源（D21');
   });
   it('标签 id 与 category/detail 自洽', () => {
     for (const t of TAGGED_TAGS) expect(t.id).toBe(`${t.category}-${t.detail}`);
@@ -63,14 +71,31 @@ describe('dungeonRuleEnabled', () => {
 });
 
 describe('drawTaggedTag', () => {
-  it('永不抽到 7-6, 也不会与主标签相同/互斥', () => {
+  it('不与主标签相同/互斥; 7-6 已解禁（世界书 10.3）', () => {
     for (let i = 0; i < 300; i++) {
       const { tag } = drawTaggedTag('2-5');
-      expect(tag.id).not.toBe('7-6');
       expect(tag.id).not.toBe('2-5');
       expect(tag.id).not.toBe('2-6'); // 2-5 与 2-6 互斥
     }
-    for (let i = 0; i < 100; i++) expect(drawTaggedTag().tag.id).not.toBe('7-6');
+  });
+
+  it('7-6 可抽中且生效语义: 强制和平', () => {
+    // stub crypto 让 D10×D10 正好出 7-6
+    const seq = [6, 5];
+    vi.stubGlobal('crypto', {
+      getRandomValues: (buf: Uint32Array) => {
+        // 依次给: 类别 7 (v=6), 细分 6 (v=5); 其余骰随意小值
+        const v = seq.length ? seq.shift()! : 1;
+        buf[0] = v;
+        return buf;
+      },
+    });
+    try {
+      const { tag } = drawTaggedTag();
+      expect(tag.id).toBe('7-6');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it('跳过项被如实记录', () => {
     const { tag, skipped } = drawTaggedTag('2-5');
@@ -128,6 +153,8 @@ describe('rollBuildWithRules（tagged 模式）', () => {
     expect(TAGGED_TAGS.map(t => t.label)).toContain(build.核心特色标签);
     expect(build.规则版本).toBe('tagged');
     const labels = records.map(r => r.标签);
+    expect(records.find(r => r.标签 === '题材大类')?.表达式).toBe('1d13');
+    expect(records.find(r => r.标签 === '媒介来源')?.表达式).toBe('1d21');
     expect(labels.indexOf('题材大类')).toBeLessThan(labels.indexOf('媒介来源'));
     expect(labels.indexOf('来源地域')).toBeLessThan(labels.indexOf('IP热度'));
     expect(labels).toContain('特色副标签');
@@ -182,10 +209,18 @@ describe('applyTaggedOverrides', () => {
     expect(out.records.find(r => r.标签 === '核心特色标签')?.表达式).toBe('自选');
   });
 
-  it('7-6 与互斥组合被拒绝', () => {
+  it('7-6 解禁生效; 互斥组合（2-5/2-6）仍被拒绝', () => {
+    // 递增掷骰: 首骰 v=2 → 副本类型骰=3(血腥), 保证覆盖记录会出现（随机掷到和平则没有可覆盖的）;
+    // 不能用定值（副标签 30% 抽中后 drawTag 会反复同值命中互斥/同值, 100 次后抛错）
+    let n = 2;
+    vi.stubGlobal('crypto', { getRandomValues: (buf: Uint32Array) => { buf[0] = n++; return buf; } });
     const { build, records } = 基准();
-    // 7-6 不在任何可选项里 —— 报「不在骰表」或「未启用」都算拒绝
-    expect(() => applyTaggedOverrides(build, records, { 核心特色标签: '7-6 里番向' })).toThrow(/不在当前规则|未启用/);
+    vi.unstubAllGlobals();
+    // 世界书 10.3: 7-6 解禁, 自选生效为强制和平
+    const 和平 = applyTaggedOverrides(build, records, { 核心特色标签: '7-6 里番向/R18 成人' });
+    expect(和平.build.副本类型).toBe('和平');
+    expect(和平.build.主标签编号).toBe('7-6');
+    expect(和平.records.some(r => r.标签 === '副本类型（标签7-6覆盖）')).toBe(true);
     const 主25 = applyTaggedOverrides(build, records, { 核心特色标签: '2-5 虚拟网游' });
     expect(() => applyTaggedOverrides(主25.build, 主25.records, { 副标签: '2-6 完全潜行/无法登出' })).toThrow(/互斥/);
   });
@@ -215,7 +250,9 @@ describe('composeDungeonRulePrompt', () => {
     expect(out).toContain('题材大类: ' + build.题材大类);
     expect(out).toContain('来源地域: ' + build.来源地域);
     expect(out).toContain('- 特色副标签: ');
-    expect(out).not.toContain(DUNGEON_GENERATION_RULES.slice(0, 80)); // 旧规则正文被整段替换
+    expect(out).not.toContain('③ 时代背景（D6的③）'); // 旧规则正文被整段替换（legacy 独有的时代骰段不在了）
+    expect(out).toContain('题材大类（D13'); // 世界书 10.3 的新版题材表在
+    expect(out).toContain('媒介来源（D21');
   });
 
   it('关闭的模块在锁定骰值里写明「已关闭」并加总说明', () => {
@@ -241,5 +278,18 @@ describe('IP热度（评审修复）', () => {
     const { build, records } = rollBuildWithRules(3, '二阶', 全开('tagged'));
     const 主 = applyTaggedOverrides(build, records, { 核心特色标签: '3-4 灵气复苏/现代修仙' });
     expect(() => applyTaggedOverrides(主.build, 主.records, { 副标签: '3-4 灵气复苏/现代修仙' })).toThrow(/不能相同|互斥/);
+  });
+});
+
+describe('legacy 文本与世界书 10.3 同步', () => {
+  it('data.ts 副本生成规则含核心规则与 CR 长表', () => {
+    expect(DUNGEON_GENERATION_RULES).toContain('禁止一切“战术xx”的物品');
+    expect(DUNGEON_GENERATION_RULES).toContain('炼狱_10.0');
+    expect(DUNGEON_GENERATION_RULES).toContain('险象环生');
+  });
+  it('compose 的副模块段提取正则仍能匹配（替换 legacy 文本时必须保持）', () => {
+    const m = DUNGEON_GENERATION_RULES.match(/### 3\. 副模块判定[\s\S]*?(?=### 4\. IP热度判定)/);
+    expect(m).toBeTruthy();
+    expect(m![0].length).toBeGreaterThan(50);
   });
 });
