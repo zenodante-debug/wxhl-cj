@@ -75,13 +75,14 @@ describe('阵营偏向九宫格（prompt 注入与按聊天持久化）', () => 
     expect(store2.阵营偏向).toBe('绝对中立');
   });
 
-  it('掷骰那一刻的偏向快照进条目; 掷后改偏向不影响该条目生成', async () => {
+  it('掷骰仍记快照供审计; 但生成读面板当前值（一次性指引口径）', () => {
     const store = useDungeonGenStore();
     store.setAlignment('守序善良');
     store.doRoll();
-    const entry = store.rolledDungeons[0];
-    expect(entry.阵营偏向).toBe('守序善良');
+    expect(store.rolledDungeons[0].阵营偏向).toBe('守序善良');
+    // 掷骰后改偏向: 条目快照不动, 生成用新值（见 enterPrompt.test.ts 的生成期用例）
     store.setAlignment('混乱邪恶');
     expect(store.rolledDungeons[0].阵营偏向).toBe('守序善良');
+    expect(store.阵营偏向).toBe('混乱邪恶');
   });
 });

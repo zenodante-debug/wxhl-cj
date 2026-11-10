@@ -99,6 +99,8 @@ export const DungeonGenResultSchema = z.object({
   副本来源: z.string().min(1),
   副本背景: z.string().min(1),
   日常调和说明: z.string().prefault(''),
+  /** AI 按军衔指引分配的初始身份（如「荒坂公司底层雇员」）; 旧记录没有该字段 → '' */
+  初始身份: z.string().prefault(''),
   主线任务: 主线任务Schema,
   支线任务: z.array(支线任务Schema).length(3),
   世界事件: z.array(世界事件Schema).length(2),

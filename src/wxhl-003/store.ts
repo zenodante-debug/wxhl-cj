@@ -2369,8 +2369,10 @@ export interface RolledDungeon {
   同人性别?: '男' | '女' | '不限';
   /** 每轮单独选: 是否读取并注入 EJS 动态事件。**默认开** */
   事件开关?: boolean;
-  /** 掷骰那一刻的阵营偏向快照（同 同人开关 的理由: 生成只读条目, 不看面板当前值） */
+  /** 掷骰那一刻的阵营偏向快照（生成改用面板当前值, 见 generate() 的注释） */
   阵营偏向?: Alignment;
+  /** 战前已兑换的通用货币总数（填入输入框的文本要交代它们） */
+  兑换数量?: number;
   /** 本次渲染出的生效事件名（由 generate 写入, 供界面展示） */
   触发的动态事件?: string[];
   /**
@@ -2763,7 +2765,9 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
           同人契约者: { 开关: entry.同人开关 ?? false, 性别: entry.同人性别 ?? '不限' },
           动态事件段,
           晋升试炼: player.晋升试炼,
-          阵营偏向: entry.阵营偏向 ?? 默认阵营偏向,
+          // 偏向是「这一次生成」的指引（用户口径: 像标签一样一次性）, 读面板当前值而不是掷骰快照 ——
+          // 玩家掷完骰再选偏向, 生成必须看到新值（此前的条目快照口径吃掉了这个动作）。
+          阵营偏向: 阵营偏向.value,
           // 军衔是变量事实（非玩家选择）: 生成时现读, 不快照
           军衔: player.军衔,
           // 规则版本取**条目掷骰时**的快照（build.规则版本/模块开关）, 不看界面当前设置 ——
@@ -3096,6 +3100,14 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       if (Number(_.get(回读, ['stat_data', '契约者', '经济', 'UP'])) !== 现UP - 花费) {
         throw new Error('写入未生效: UP 余额与扣款结果不符');
       }
+      // 记账到条目: 「填入输入框」要交代战前兑换的货币（生成后兑换的也算）
+      const 条目下标 = rolledDungeons.value.findIndex(d => d.id === entry.id);
+      if (条目下标 >= 0) {
+        rolledDungeons.value[条目下标] = {
+          ...rolledDungeons.value[条目下标],
+          兑换数量: (rolledDungeons.value[条目下标].兑换数量 ?? 0) + 数量,
+        };
+      }
       toastr.success(`已兑换 ${数量} 个「${物品名}」（-${花费} UP）`);
       return true;
     } catch (e: any) {
@@ -3251,8 +3263,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
   /** 把「进入副本」提示词填入酒馆输入框, 只填入不发送 */
   async function fillInput(id: number): Promise<boolean> {
     const entry = rolledDungeons.value.find(d => d.id === id);
-    if (!entry?.enterPrompt) {
-      lastError.value = '该条目还没有进本提示词';
+    if (!entry?.result) {
+      lastError.value = '该条目还没有生成结果';
       return false;
     }
     if (!entry.written) {
@@ -3261,7 +3273,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       return false;
     }
     lastError.value = '';
-    const text = entry.enterPrompt;
+    // 现拼而不是用生成时存下的那份: 生成后发生的战前货币兑换要写进填入文本
+    const text = buildEnterPrompt(entry.result, entry.build, entry.兑换数量 ?? 0);
     // 优先直接操作输入框并派发 input 事件（行为可预测）；失败再退回 STScript /setinput
     try {
       const $ta = $('#send_textarea');

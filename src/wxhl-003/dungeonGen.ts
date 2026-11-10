@@ -6,8 +6,7 @@ import {
   INHERENT_CHARACTER_ANCHOR_RULES,
 } from './data';
 import type { BuildRoll, RollRecord } from './dice';
-import type { DungeonGenResult } from './dungeonRules';
-import { RANK_TIERS, 军衔档位 } from './dungeonRules';
+import { RANK_TIERS, currencyItemName, 军衔档位, type DungeonGenResult } from './dungeonRules';
 import { composeDungeonRulePrompt, dungeonRuleTimeText, type DungeonRuleConfig } from './dungeonTagged';
 
 // ================================================================
@@ -127,10 +126,11 @@ ${
   const 阵营偏向段 =
     附加?.阵营偏向 && 附加.阵营偏向 !== '绝对中立'
       ? `
-============ 阵营偏向（玩家在手机上选定, 强制） ============
+============ 阵营偏向（玩家在手机上选定, 死命令） ============
 本玩家的阵营偏向：**${附加.阵营偏向}**。
-- 任务生成必须服从该偏向: 善良守序不派混沌邪恶任务, 邪恶不派扶弱行善任务 ——
-  禁止派发与玩家底线冲突的任务。
+- 【主线任务必须体现该偏向】：善良守序的主线是拯救/秩序/守护类目标, 混乱邪恶的主线是破坏/掠夺/背叛类目标。
+  主线方向若与偏向相悖, 本次生成即判无效 —— 先定主线基调, 再让支线/成就/世界事件服从同一方向。
+- 禁止派发与玩家底线冲突的任务（善良守序不派混沌邪恶任务, 邪恶不派扶弱行善任务）。
 - 阵营对抗世界中, 玩家的阵营归属以该偏向为准（善良进正义方, 邪恶进反派方, 中立看具体世界结构）。
 - 优先级: 生效的动态事件 > 玩家手填世界观与队友指定 > 本偏向 > 骰值。
 `
@@ -253,6 +253,7 @@ ${worldbookText ? '\n============ 世界观参考 ============\n' + worldbookTex
   "副本名称": "字符串",
   "副本来源": "《作品名》（媒介来源）",
   "副本背景": "字符串",
+  "初始身份": "玩家在副本里的开局身份（结合上文「初始身份（按军衔分配）」指引；无指引时给符合世界观的普通开局身份）",
   "日常调和说明": "非日常副本填空字符串",
   "主线任务": { "名称": "字符串", "说明": "字符串" },
   "支线任务": [ { "名称": "字符串", "说明": "字符串", "物品名": "字符串" } ],
@@ -281,9 +282,15 @@ ${worldbookText ? '\n============ 世界观参考 ============\n' + worldbookTex
 }
 
 /** 玩家视角的「进入副本」提示词, 填入酒馆输入框（只填入不发送） */
-export function buildEnterPrompt(result: DungeonGenResult, build: BuildRoll): string {
+export function buildEnterPrompt(
+  result: DungeonGenResult,
+  build: BuildRoll,
+  /** 战前兑换的通用货币数量（生成后兑换的也算 —— 填入时现算, 读条目上的最新值） */
+  货币数量 = 0,
+): string {
   // 容忍 result 缺少 其他契约者（阈值测试传入的是最小对象）; 正常路径下 schema 保证其为数组
   const 队友 = result.其他契约者?.length ?? 0;
+  const 身份 = result.初始身份?.trim();
   return `传送完成，我踏入了本次副本的降临点。
 
 本次副本【${result.副本名称}】的资料已经写入我的契约者档案——当前副本元数据、当前副本任务、其他契约者名单、固有角色名单。
@@ -295,7 +302,14 @@ export function buildEnterPrompt(result: DungeonGenResult, build: BuildRoll): st
 4. 与我同时降临的 ${队友} 名其他契约者，以及他们在我视野内的样子
 5. 出现在我视野内的固有角色
 
-副本类型是【${build.副本类型}】，副模块是【${build.副模块}】，时间限制 ${dungeonRuleTimeText(build)}。`;
+副本类型是【${build.副本类型}】，副模块是【${build.副模块}】，时间限制 ${dungeonRuleTimeText(build)}。
+${身份 ? `
+我的初始身份是【${身份}】，请按该身份展开开场（军衔指引已锁定, 不得更改）。` : ''}${
+  货币数量 > 0
+    ? `
+战前我已用 UP 兑换了 ${货币数量} 个【${currencyItemName(result.副本名称)}】（已在背包变量里, 请读取并在开场交代我携带着它们）。`
+    : ''
+}`;
 }
 
 // ================================================================

@@ -1730,6 +1730,9 @@
                   【{{ dungeonGenStore.current.build.副本类型 }}】 · {{ dungeonRuleTimeText(dungeonGenStore.current.build) }} ·
                   基准等级 Lv.{{ playerLevel }}
                 </div>
+                <div v-if="dungeonGenStore.current.result.初始身份" class="dc-meta">
+                  初始身份：{{ dungeonGenStore.current.result.初始身份 }}
+                </div>
                 <div class="dc-bg">{{ dungeonGenStore.current.result.副本背景 }}</div>
 
                 <details class="dc-details">
