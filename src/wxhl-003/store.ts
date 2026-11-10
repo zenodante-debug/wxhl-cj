@@ -2585,6 +2585,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         等级: Number(h.等级) || 1,
         阶位: h.阶位 || '一阶',
         CR: Number(h.CR) || 3,
+        军衔: String(h.军衔 || '列兵'),
         晋升试炼,
       };
       const 副本周期 = Number(c.赛季信息?.当前副本周期) || 1;
@@ -2761,6 +2762,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
           动态事件段,
           晋升试炼: player.晋升试炼,
           阵营偏向: entry.阵营偏向 ?? 默认阵营偏向,
+          // 军衔是变量事实（非玩家选择）: 生成时现读, 不快照
+          军衔: player.军衔,
           // 规则版本取**条目掷骰时**的快照（build.规则版本/模块开关）, 不看界面当前设置 ——
           // 与同人/事件开关同款: 条目一旦掷出, 生成必须按它自己的规则版本走。
           规则配置: dungeonRuleConfigFromRecord(entry),

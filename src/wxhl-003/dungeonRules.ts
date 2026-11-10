@@ -138,11 +138,22 @@ export type Alignment = (typeof ALIGNMENTS)[number];
 /** 默认偏向（未选）: 绝对中立 —— 此值不注入 prompt（等价于没有该约束） */
 export const 默认阵营偏向: Alignment = '绝对中立';
 
+/** 军衔档位序列（与世界书《军衔系统》一致）: 下标+1 即档位（列兵=1 … 元帅=8） */
+export const RANK_TIERS = ['列兵', '上士', '少尉', '少校', '上校', '准将', '中将', '元帅'] as const;
+
+/** 军衔 → 档位（1..8）; 认不出返回 undefined —— 调用方必须显式处理, 不得静默当列兵 */
+export function 军衔档位(军衔: unknown): number | undefined {
+  const idx = (RANK_TIERS as readonly string[]).indexOf(String(军衔 ?? ''));
+  return idx < 0 ? undefined : idx + 1;
+}
+
 export interface PlayerBrief {
   姓名: string;
   等级: number;
   阶位: string;
   CR: number;
+  /** 军衔（契约者.头部.军衔）, 缺失按列兵 —— 与 store.ts:2111 的既有口径一致 */
+  军衔: string;
   /** 是否触发晋升试炼（等级满了当前位阶上限）。由 `readPlayerBrief` 算好, 见 store.ts */
   晋升试炼: boolean;
 }
