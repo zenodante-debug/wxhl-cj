@@ -268,7 +268,17 @@
         <label class="field full"><span class="field-label">描述你想要的（越具体越好）</span><textarea id="aiDesc" rows="3" placeholder="例：一个和平副本，主角在雨夜的旧车站调查失踪的列车员，主线是活着等到末班车"></textarea></label>
         <div class="ai-assist-row">
           <button id="aiDraftBtn" class="btn" type="button">生成草稿</button>
+          <select id="aiSource" class="ai-source" aria-label="AI 接口来源">
+            <option value="tavern">主 API（酒馆当前连接）</option>
+            <option value="custom">自定义 API</option>
+          </select>
           <span id="aiStatus" class="hint"></span>
+        </div>
+        <div id="aiCustom" class="form" hidden>
+          <label class="field full"><span class="field-label">API 地址（如 https://api.deepseek.com）</span><input id="aiUrl" type="text" placeholder="https://…"></label>
+          <label class="field"><span class="field-label">API Key</span><input id="aiKey" type="password" placeholder="sk-…"></label>
+          <label class="field"><span class="field-label">模型</span><input id="aiModel" type="text" placeholder="如 deepseek-chat"></label>
+          <p class="hint" style="margin:0">只存在你浏览器本地（localStorage），不会上传；用你酒馆的 AI 就不用填</p>
         </div>
       </div>
     </details>
@@ -2210,6 +2220,36 @@ $('#upCover').addEventListener('change', () => {
   }
 });
 
+// AI 辅助：API 来源（主 API=酒馆当前连接 / 自定义），存 localStorage（键前缀 wxhl_cygf_ai_）
+const AI_KEYS = { source: 'wxhl_cygf_ai_source', url: 'wxhl_cygf_ai_url', key: 'wxhl_cygf_ai_key', model: 'wxhl_cygf_ai_model' };
+function readAiCustom() {
+  const url = $('#aiUrl').value.trim();
+  const key = $('#aiKey').value.trim();
+  const model = $('#aiModel').value.trim();
+  if (!url || !key) return null;
+  return { apiurl: url, key, model };
+}
+function saveAiSettings() {
+  try {
+    localStorage.setItem(AI_KEYS.source, $('#aiSource').value);
+    localStorage.setItem(AI_KEYS.url, $('#aiUrl').value);
+    localStorage.setItem(AI_KEYS.key, $('#aiKey').value);
+    localStorage.setItem(AI_KEYS.model, $('#aiModel').value);
+  } catch { /* 隐私模式写不进就算了 */ }
+}
+function syncAiSource() {
+  $('#aiCustom').hidden = $('#aiSource').value !== 'custom';
+}
+try {
+  $('#aiSource').value = localStorage.getItem(AI_KEYS.source) ?? 'tavern';
+  $('#aiUrl').value = localStorage.getItem(AI_KEYS.url) ?? '';
+  $('#aiKey').value = localStorage.getItem(AI_KEYS.key) ?? '';
+  $('#aiModel').value = localStorage.getItem(AI_KEYS.model) ?? '';
+} catch { /* 同上 */ }
+$('#aiSource').addEventListener('change', () => { syncAiSource(); saveAiSettings(); });
+for (const id of ['aiUrl', 'aiKey', 'aiModel']) $('#' + id).addEventListener('change', saveAiSettings);
+syncAiSource();
+
 // AI 辅助：描述 → 宿主 aiGenerate（走玩家自己的酒馆 AI）→ 抠 JSON → 填进当前类型的表单
 $('#aiDraftBtn').addEventListener('click', async () => {
   const status = $('#aiStatus');
@@ -2220,7 +2260,13 @@ $('#aiDraftBtn').addEventListener('click', async () => {
   btn.disabled = true;
   status.textContent = '正在让 AI 起草（可能要几十秒）…';
   try {
-    const res = await bridge.request('aiGenerate', { prompt: W.buildAiPrompt(state.uploadType, desc) }, { timeoutMs: 180000 });
+    const customApi = readAiCustom();
+  if ($('#aiSource').value === 'custom' && !customApi) {
+    status.textContent = '请填写完整的自定义 API（地址 + Key）';
+    btn.disabled = false;
+    return;
+  }
+  const res = await bridge.request('aiGenerate', { prompt: W.buildAiPrompt(state.uploadType, desc), customApi }, { timeoutMs: 180000 });
     const draft = W.extractJsonFromText(res.text);
     SECTIONS[state.uploadType].fill(draft);
     status.textContent = '已起草并填入表单，请检查后提交';
