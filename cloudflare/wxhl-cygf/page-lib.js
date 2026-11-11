@@ -550,7 +550,7 @@ function buildFromAnywhere(source, nameHint = '') {
     职业,
     通用技能,
     主要装备: 装备,
-    背包建议: {},
+    背包建议: source.背包建议 ?? source.背包 ?? {},
   };
 }
 
@@ -700,7 +700,7 @@ export function buildAiPrompt(type, description) {
     case 'mechanism':
       return 头 + 'JSON 字段：条目（数组，每条 {name, content, keys(关键词数组), constant(布尔)}）。' + 尾;
     case 'build':
-      return 头 + 'JSON 字段：构筑名、定位、等级(整数)、阶位(如 一阶)、属性基础{STR,AGI,CON,PER}、天赋{名称,品质,效果}、血统{名称,品质,效果}、称号{名称,效果}、职业{名称,稀有度,职业简介,职业技能,职业特性,传承技能,转职树}、通用技能、主要装备、背包建议。' + 尾;
+      return 头 + 'JSON 字段（构筑名、定位、职业 **必填**）：构筑名、定位、等级(整数)、阶位(如 一阶)、属性基础{STR,AGI,CON,PER}、天赋{名称,品质,效果}、血统{名称,品质,效果}、称号{名称,效果}、职业{名称,稀有度,职业简介,职业技能,职业特性,传承技能,转职树}、通用技能、主要装备、背包建议（背包建议要写：{物品名: {描述, 数量}}，不要嵌套一层背包字段）。' + 尾;
     case 'persona':
       return 头 + 'JSON 字段：角色名、性格、爱好(数组)、厌恶(数组)、背景故事、外观{外貌,衣着,装备幻化}，可选 构筑方向(自由文本)。' + 尾;
     default:
