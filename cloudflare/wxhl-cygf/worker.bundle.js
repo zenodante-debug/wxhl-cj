@@ -2281,7 +2281,7 @@ $('#aiDraftBtn').addEventListener('click', async () => {
   btn.disabled = true;
   status.textContent = '正在让 AI 起草（可能要几十秒）…';
   try {
-    const res = await bridge.request('aiGenerate', { prompt: W.buildAiPrompt(state.uploadType, desc) });
+    const res = await bridge.request('aiGenerate', { prompt: W.buildAiPrompt(state.uploadType, desc) }, { timeoutMs: 180000 });
     const draft = W.extractJsonFromText(res.text);
     SECTIONS[state.uploadType].fill(draft);
     status.textContent = '已起草并填入表单，请检查后提交';
@@ -2549,13 +2549,14 @@ export function createBridgeClient({ parentWindow, selfWindow, timeoutMs = 30000
   };
   selfWindow.addEventListener('message', onMessage);
   return {
-    request(action, payload = {}) {
+    // options.timeoutMs 可给单次调用放宽（AI 生成动辄几十秒，默认 30s 会被误杀）
+    request(action, payload = {}, options = {}) {
       const id = \`r\${++seq}-\${Math.random().toString(36).slice(2, 8)}\`;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(id);
           reject(new Error(\`桥接请求超时（\${action}）：宿主脚本未响应——请确认是从酒馆内的「创意工坊」按钮打开本页面\`));
-        }, timeoutMs);
+        }, options.timeoutMs ?? timeoutMs);
         pending.set(id, { resolve, reject, timer });
         parentWindow.postMessage({ channel: BRIDGE_CHANNEL, kind: 'request', id, action, payload }, '*');
       });

@@ -2220,7 +2220,7 @@ $('#aiDraftBtn').addEventListener('click', async () => {
   btn.disabled = true;
   status.textContent = '正在让 AI 起草（可能要几十秒）…';
   try {
-    const res = await bridge.request('aiGenerate', { prompt: W.buildAiPrompt(state.uploadType, desc) });
+    const res = await bridge.request('aiGenerate', { prompt: W.buildAiPrompt(state.uploadType, desc) }, { timeoutMs: 180000 });
     const draft = W.extractJsonFromText(res.text);
     SECTIONS[state.uploadType].fill(draft);
     status.textContent = '已起草并填入表单，请检查后提交';
