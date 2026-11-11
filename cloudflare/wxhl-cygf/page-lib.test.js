@@ -1,7 +1,7 @@
 // cloudflare/wxhl-cygf/page-lib.test.js
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  api, applyMvuCommands, computeInstalled, coverOrPlaceholder, createBridgeClient, deriveAttributeDirection, isAgreementAccepted, mapExtensionEntry,
+  api, applyMvuCommands, buildAiPrompt, computeInstalled, coverOrPlaceholder, createBridgeClient, deriveAttributeDirection, extractJsonFromText, isAgreementAccepted, mapExtensionEntry,
   MAX_IMPORT_BYTES, packToWorldbookEntries, parseBuildJson, parseWorldbookJson,
   renderBuildEntry, renderPersonaEntry, sourceMetaOf,
 } from './page-lib.js';
@@ -504,5 +504,31 @@ describe('parseBuildJson · 认字段（不依赖输入形状）', () => {
     expect(build.构筑名).toBe('本体');
     expect(build.等级).toBe(9);
     expect(build.属性基础.STR).toBe(20);
+  });
+});
+
+describe('AI 辅助（extractJsonFromText / buildAiPrompt）', () => {
+  it('抠 ```json 围栏里的对象', () => {
+    expect(extractJsonFromText('好的\n```json\n{"a": 1}\n```\n希望喜欢').a).toBe(1);
+  });
+
+  it('抠裸对象（前后有说明文字）', () => {
+    expect(extractJsonFromText('给你：{"副本名称": "雾中列车"} ——完').副本名称).toBe('雾中列车');
+  });
+
+  it('字符串里的花括号不干扰配对', () => {
+    expect(extractJsonFromText('{"content": "a{状}b"}').content).toBe('a{状}b');
+  });
+
+  it('抠不出 → 响亮报错', () => {
+    expect(() => extractJsonFromText('没有任何对象')).toThrow(/JSON/);
+    expect(() => extractJsonFromText('{"a": 1')).toThrow(/不完整/);
+  });
+
+  it('buildAiPrompt 带类型字段清单', () => {
+    expect(buildAiPrompt('dungeon', '一辆列车')).toContain('副本名称');
+    expect(buildAiPrompt('event', 'x')).toContain('事件_');
+    expect(buildAiPrompt('build', 'x')).toContain('属性基础');
+    expect(buildAiPrompt('persona', 'x')).toContain('背景故事');
   });
 });

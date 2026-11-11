@@ -137,6 +137,9 @@
   .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
   .install-state { color: var(--muted); margin-right: auto; }
   .hint { color: var(--muted); font-size: 12px; }
+  .ai-assist { margin: 8px 0 12px; border: 1px dashed var(--line); border-radius: 8px; padding: 8px 12px; }
+  .ai-assist summary { cursor: pointer; color: var(--muted); }
+  .ai-assist-row { display: flex; gap: 8px; align-items: center; }
   .cover-preview { max-width: 220px; max-height: 140px; border-radius: 8px; border: 1px solid var(--line); margin-top: 6px; object-fit: contain; background: var(--bg-3); }
   .status-line { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; }
   .error-text { color: var(--danger); font-size: 13px; }
@@ -259,6 +262,16 @@
     <div class="view-head"><button id="uploadBack" class="ghost">← 返回列表</button><h2>上传内容包</h2></div>
     <div id="uploadBanner" class="edit-banner" hidden></div>
     <nav id="uploadTypeNav" class="type-nav" aria-label="上传类型"></nav>
+    <details class="ai-assist">
+      <summary>AI 辅助：用大白话描述，让 AI 帮你起草（会填进下面的表单，可再改）</summary>
+      <div class="form">
+        <label class="field full"><span class="field-label">描述你想要的（越具体越好）</span><textarea id="aiDesc" rows="3" placeholder="例：一个和平副本，主角在雨夜的旧车站调查失踪的列车员，主线是活着等到末班车"></textarea></label>
+        <div class="ai-assist-row">
+          <button id="aiDraftBtn" class="btn" type="button">生成草稿</button>
+          <span id="aiStatus" class="hint"></span>
+        </div>
+      </div>
+    </details>
     <div class="form">
       <label class="field"><span class="field-label">名称 *</span><input id="upName" type="text"></label>
       <label class="field"><span class="field-label">版本 *</span><input id="upVersion" type="text" value="1.0.0"></label>
@@ -715,7 +728,8 @@ function renderPreview(pack) {
   for (const entry of entries) {
     const item = el('div', 'preview-entry');
     item.append(el('div', 'preview-name', entry.name ?? ''));
-    item.append(el('div', 'preview-content', truncate(entry.content ?? '', 200)));
+    // 预览要给玩家看完（审包用），不再截断
+    item.append(el('div', 'preview-content', entry.content ?? ''));
     box.append(item);
   }
   return box;
@@ -2193,6 +2207,27 @@ $('#upCover').addEventListener('change', () => {
   } else {
     preview.hidden = true;
     preview.removeAttribute('src');
+  }
+});
+
+// AI 辅助：描述 → 宿主 aiGenerate（走玩家自己的酒馆 AI）→ 抠 JSON → 填进当前类型的表单
+$('#aiDraftBtn').addEventListener('click', async () => {
+  const status = $('#aiStatus');
+  const desc = $('#aiDesc').value.trim();
+  if (!desc) { status.textContent = '先写一段描述'; return; }
+  if (!state.bridgeOk) { status.textContent = '未连接宿主脚本，AI 辅助不可用'; return; }
+  const btn = $('#aiDraftBtn');
+  btn.disabled = true;
+  status.textContent = '正在让 AI 起草（可能要几十秒）…';
+  try {
+    const res = await bridge.request('aiGenerate', { prompt: W.buildAiPrompt(state.uploadType, desc) });
+    const draft = W.extractJsonFromText(res.text);
+    SECTIONS[state.uploadType].fill(draft);
+    status.textContent = '已起草并填入表单，请检查后提交';
+  } catch (error) {
+    status.textContent = error?.message || String(error);
+  } finally {
+    btn.disabled = false;
   }
 });
 

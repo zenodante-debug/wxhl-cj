@@ -226,7 +226,11 @@ export function packToWorldbookEntries(pack) {
     return (pack.条目 ?? []).map(e => ({ ...mapExtensionEntry(e), name: prefix(e) }));
   }
   if (pack.type === 'event') {
-    const list = (pack.事件条目 ?? []).map(e => ({ ...mapExtensionEntry(e), name: e.name })); // 事件名保持原样（控制器按名取）
+    const list = (pack.事件条目 ?? []).map(e => {
+      const entry = { ...mapExtensionEntry(e), name: e.name }; // 事件名保持原样（控制器按名取）
+      if (e.name.startsWith('EJS/')) entry.strategy.type = 'constant'; // 控制器必须常驻才跑得到
+      return entry;
+    });
     if (pack.控制器条目) {
       list.push({ ...blankEntry(), name: pack.控制器条目.名称, content: pack.控制器条目.正文, strategy: { type: 'constant', keys: [], keys_secondary: { logic: 'and_any', keys: [] }, scan_depth: 'same_as_global' } });
     }
@@ -651,4 +655,54 @@ export function parseBuildJson(text) {
     throw new Error('这段 JSON 里只认出 1 个构筑字段，信息太少，无法确定是契约者（请从酒馆复制完整的变量结构）');
   }
   throw new Error('无法识别的 JSON：没找到 头部/属性/职业/通用技能/装备 等构筑字段（指令数组或契约者变量都行）');
+}
+
+// ==================== AI 辅助（草稿生成，走宿主的 aiGenerate 桥动作） ====================
+/** 从 AI 回复里抠出 JSON（兼容 ```json 围栏与前后说明文字）。抠不出就抛。 */
+export function extractJsonFromText(text) {
+  const s = String(text ?? '');
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/);
+  const candidate = fenced ? fenced[1] : s;
+  const start = candidate.indexOf('{');
+  if (start === -1) throw new Error('AI 回复里没有 JSON 对象');
+  // 从第一个 { 起按括号配对找完整对象
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < candidate.length; i++) {
+    const ch = candidate[i];
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return JSON.parse(candidate.slice(start, i + 1));
+    }
+  }
+  throw new Error('AI 回复里的 JSON 不完整（没有配对的结束括号）');
+}
+
+/** 按类型造 AI 提示词（要它只输出 JSON，字段名逐字对齐包契约） */
+export function buildAiPrompt(type, description) {
+  const 头 = '你在为「无限回廊」角色卡的创意工坊起草一个内容包。根据下面的描述，**只输出一个 JSON 对象**（不要任何解释、不要用 ``` 围栏）。\n\n描述：' + String(description ?? '').trim() + '\n\n';
+  const 尾 = '\n\n再次强调：只输出 JSON 对象本身。';
+  switch (type) {
+    case 'dungeon':
+      return 头 + 'JSON 字段（全部中文键名）：副本名称、副本类型（和平/阵营/血腥 三选一）、基准等级（整数）、时间限制、背景设定、地图与区域、敌人配置、主线任务{名称,说明,奖励}、支线任务[{名称,说明,奖励}]、世界事件[]、隐藏任务[]、成就[{名称,说明,难度,奖励}]、GM指导。' + 尾;
+    case 'event':
+      return 头 + 'JSON 字段：事件条目（数组，每条 {name(以 事件_ 开头), content(正文), keys(绿灯关键词数组), constant(蓝灯布尔, 通常 false)}），可选 控制器条目{名称(以 EJS/ 开头), 正文(EJS 模板，用 getwi(\'事件_…\') 挑事件)}。' + 尾;
+    case 'mechanism':
+      return 头 + 'JSON 字段：条目（数组，每条 {name, content, keys(关键词数组), constant(布尔)}）。' + 尾;
+    case 'build':
+      return 头 + 'JSON 字段：构筑名、定位、等级(整数)、阶位(如 一阶)、属性基础{STR,AGI,CON,PER}、天赋{名称,品质,效果}、血统{名称,品质,效果}、称号{名称,效果}、职业{名称,稀有度,职业简介,职业技能,职业特性,传承技能,转职树}、通用技能、主要装备、背包建议。' + 尾;
+    case 'persona':
+      return 头 + 'JSON 字段：角色名、性格、爱好(数组)、厌恶(数组)、背景故事、外观{外貌,衣着,装备幻化}，可选 构筑方向(自由文本)。' + 尾;
+    default:
+      return 头 + 尾;
+  }
 }
