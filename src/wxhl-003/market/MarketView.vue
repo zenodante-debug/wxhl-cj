@@ -33,6 +33,10 @@
 
     <!-- ============ 逛市场 ============ -->
     <div v-if="tab === 'browse'" class="mkt-body">
+      <div class="mkt-search">
+        <input v-model="search" type="text" placeholder="搜索物品名 / 描述 / 卖家" />
+        <button v-if="search" class="ms-clear" @click="search = ''">✕</button>
+      </div>
       <div class="mkt-filters">
         <button v-for="f in CATEGORY_FILTERS" :key="f.key" class="mkt-chip" :class="{ active: catFilter === f.key }" @click="catFilter = f.key">
           {{ f.label }}
@@ -48,10 +52,13 @@
           {{ f.label }}
         </button>
       </div>
-      <div v-if="filteredListings.length === 0" class="mkt-empty">
-        {{ store.loading ? '市集加载中…' : '没有符合条件的挂单' }}
+      <div class="mkt-count">
+        共 {{ filteredListings.length }} 件<template v-if="visibleListings.length < filteredListings.length"> · 已展示 {{ visibleListings.length }} 件</template>
       </div>
-      <div v-for="l in filteredListings" :key="l.id" class="mkt-card">
+      <div v-if="visibleListings.length === 0" class="mkt-empty">
+        {{ store.loading ? '市集加载中…' : search.trim() ? '没有符合搜索的挂单' : '没有符合条件的挂单' }}
+      </div>
+      <div v-for="l in visibleListings" :key="l.id" class="mkt-card">
         <div class="mc-head" @click="detailOpen = l">
           <span class="mc-name" :style="{ color: qualityColor(l.item) }">{{ l.item.名称 }}</span>
           <span class="mc-price">{{ l.price * l.qty }} UP</span>
@@ -71,6 +78,9 @@
           <span v-else class="mc-own">我的挂单</span>
         </div>
       </div>
+      <button v-if="showCount < filteredListings.length" class="mc-more" @click="showCount += BROWSE_PAGE_SIZE">
+        展示更多（还有 {{ filteredListings.length - showCount }} 件）
+      </button>
     </div>
 
     <!-- ============ 上架（多选批量） ============ -->
@@ -328,7 +338,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { getClientId, type Listing } from './api';
 import {
-  categoryOf,
   checkPrice,
   classify,
   parseQuality,
@@ -340,6 +349,7 @@ import { validateEquip } from './equipRules';
 import type { Bag } from './settle';
 import { useMarketStore, type SellPrep } from './store';
 import { DEFAULT_QTY, buyTotals, clampQty } from './buyQty';
+import { BROWSE_PAGE_SIZE, filterListings } from './browseQuery';
 
 const emit = defineEmits<{ close: [] }>();
 const store = useMarketStore();
@@ -386,14 +396,24 @@ const TIER_FILTERS = [
 ] as const;
 const tierFilter = ref<(typeof TIER_FILTERS)[number]['key']>('all');
 
+/** 搜索词：同时匹配物品名称 / 描述 / 卖家名（规则见 browseQuery.ts） */
+const search = ref('');
+
 const filteredListings = computed(() =>
-  store.listings.filter(l => {
-    if (catFilter.value !== 'all' && categoryOf(l.item) !== catFilter.value) return false;
-    if (tierFilter.value !== 'all' && tierIndexOfItem(l.item, l.tier) !== Number(tierFilter.value)) return false;
-    if (filter.value !== 'all' && parseQuality(l.item.品质)?.quality !== filter.value) return false;
-    return true;
+  filterListings(store.listings, {
+    category: catFilter.value,
+    tier: tierFilter.value,
+    quality: filter.value,
+    q: search.value,
   }),
 );
+
+/** 渐进展示：初始 50 条，「展示更多」每次 +50；筛选/搜索一变就重置回 50 */
+const showCount = ref(BROWSE_PAGE_SIZE);
+const visibleListings = computed(() => filteredListings.value.slice(0, showCount.value));
+watch([catFilter, tierFilter, filter, search], () => {
+  showCount.value = BROWSE_PAGE_SIZE;
+});
 
 const detailOpen = ref<Listing | null>(null);
 const showNotices = ref(false);
@@ -756,6 +776,56 @@ watch(
   gap: 4px;
   flex-shrink: 0;
   flex-wrap: wrap;
+}
+.mkt-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 10px;
+    font-size: 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(80, 40, 20, 0.5);
+    background: rgba(16, 12, 9, 0.8);
+    color: var(--chalk, #d8cdbd);
+    outline: none;
+    &:focus {
+      border-color: rgba(176, 138, 79, 0.6);
+    }
+    &::placeholder {
+      color: rgba(156, 143, 128, 0.5);
+    }
+  }
+}
+.ms-clear {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid rgba(176, 138, 79, 0.4);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chalk-d, #9c8f80);
+  font-size: 12px;
+  cursor: pointer;
+}
+.mkt-count {
+  font-size: 11px;
+  color: var(--chalk-d, #9c8f80);
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+.mc-more {
+  padding: 7px 0;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(176, 138, 79, 0.4);
+  background: rgba(176, 138, 79, 0.12);
+  color: var(--amber, #d8b36a);
+  cursor: pointer;
+  flex-shrink: 0;
 }
 .mkt-chip {
   padding: 3px 10px;

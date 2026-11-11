@@ -90,7 +90,7 @@ wrangler secret put RANK_ADMIN_KEY
 | 方法/路径 | 说明 |
 |---|---|
 | POST `/market/list` | 上架（服务器自行分类 → 价格校验 → 装备规则校验；超模物品须带 `op` 声明） |
-| GET `/market/listings` | 在售挂单，最新 50 条。支持 `?category=武器/防具/饰品/道具`、`?tier=0..4`、`?quality=蓝色`、`?limit=N` |
+| GET `/market/listings` | 在售挂单，按时间倒序分页：`?limit=N`（默认 200、上限 500）+ `?offset=N`，响应带 `hasMore`（多取一条算出，客户端翻到底即拿全）。支持服务端筛选 `?category=武器/防具/饰品/道具`、`?tier=0..5`、`?quality=蓝色` |
 | POST `/market/buy` | 购买 `{ id, buyer, client, qty }`。**支持部分购买**：只买走 `qty` 件，剩余继续挂着；`qty` 省略 = 买光剩余（旧客户端兼容）。按 单价×qty 给卖家挂账并写出售记录，卖光才删挂单。库存不足（被别人抢先）→ 409 |
 | POST `/market/cancel` | 卖家下架，回 `{ ok, returned }`。**returned 是服务端此刻的剩余数量**（部分成交后本地缓存是陈旧的，按它加回背包会多拿） |
 | POST `/market/collect` | 领取全部货款 |
