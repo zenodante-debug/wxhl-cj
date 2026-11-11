@@ -26,9 +26,9 @@ let initialized = false;
 try {
   esbuild = require('esbuild'); // 首选原生 esbuild
 } catch {
-  // 退回 esbuild-wasm（把下载好的包放在 /tmp/esb/node_modules/esbuild-wasm 或任意路径后改这里）
-  const wasmPath = process.env.ESBUILD_WASM_PATH || 'C:/Users/zero/AppData/Local/Temp/esb/node_modules/esbuild-wasm';
-  esbuild = createRequire(join(wasmPath, 'noop.js'))(wasmPath);
+  // 退回 esbuild-wasm（下载好的包在仓库 .superpowers/esbuild-wasm/，gitignore 覆盖）
+  const wasmPath = process.env.ESBUILD_WASM_PATH || 'C:/Users/zero/Downloads/tavern_helper_template-main/.superpowers/esbuild-wasm/node_modules/esbuild-wasm';
+  esbuild = createRequire(join(wasmPath, 'package.json'))(wasmPath);
   await esbuild.initialize({});
   initialized = true;
 }

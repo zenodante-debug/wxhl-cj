@@ -1,11 +1,11 @@
 // cloudflare/wxhl-cygf/worker.test.js
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // vitest 不识别 wrangler 的 Text 规则——把两个文本资源 mock 掉
 vi.mock('./workshop.html', () => ({ default: '<!doctype html><title>stub</title>' }));
 vi.mock('./page-lib.js', () => ({ default: '// stub' }));
 
-import worker, { insertPack } from './worker.ts';
+import worker, { insertPack, uploadCoverToImageHost } from './worker.ts';
 import { makeFakeD1 } from './fake-d1.mjs';
 
 let db;
@@ -232,5 +232,85 @@ describe('cover 与五类型', () => {
     const byId = Object.fromEntries(list.packs.map(p => [p.id, p.entryCount]));
     expect(byId[upM.body.id]).toBe(2);
     expect(byId[upE.body.id]).toBe(2);
+  });
+});
+
+
+describe('封面上传（图床代传）', () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const pngFile = () => new File([pngBytes], 'cover.png', { type: 'image/png' });
+  const formPack = (pack, file) => {
+    const form = new FormData();
+    form.append('pack', JSON.stringify(pack));
+    if (file) form.append('cover_file', file);
+    return new Request('https://t.local/api/packs', { method: 'POST', body: form });
+  };
+  const envWithKey = () => ({ WORKSHOP_DB: db, IMGUR_LA_API_KEY: 'test-key' });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('带图上传：图床返回的直链落进 cover，客户端给的 URL 被覆盖', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, status: 200,
+      json: async () => ({ status_code: 200, image: { url: 'https://imgur.la/images/ok.png' } }),
+    }));
+    const res = await worker.fetch(formPack({ ...validPack(), cover: 'https://evil.test/x.png' }, pngFile()), envWithKey());
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    const detail = await (await worker.fetch(get('/api/packs/' + body.id), envWithKey())).json();
+    expect(detail.pack.cover).toBe('https://imgur.la/images/ok.png');
+  });
+
+  it('没带文件 → cover 为空串，且不调用图床', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const res = await worker.fetch(formPack(validPack(), null), envWithKey());
+    expect(res.status).toBe(201);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const body = await res.json();
+    const detail = await (await worker.fetch(get('/api/packs/' + body.id), envWithKey())).json();
+    expect(detail.pack.cover).toBe('');
+  });
+
+  it('图床挂了 → 502 且不入库', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null }));
+    const res = await worker.fetch(formPack(validPack(), pngFile()), envWithKey());
+    expect(res.status).toBe(502);
+    const list = await (await worker.fetch(get('/api/packs'), envWithKey())).json();
+    expect(list.total).toBe(0);
+  });
+
+  it('未配置图床密钥 → 响亮报错', async () => {
+    const res = await worker.fetch(formPack(validPack(), pngFile()), { WORKSHOP_DB: db });
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toContain('IMGUR_LA_API_KEY');
+  });
+
+  it('非图片类型 → 422（客户端错误，不走 502）', async () => {
+    const res = await worker.fetch(formPack(validPack(), new File(['x'], 'a.exe', { type: 'application/x-msdownload' })), envWithKey());
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toContain('只接受图片');
+  });
+
+  it('PUT 换封面走同一套（multipart + manageKey 表单字段）', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, status: 200,
+      json: async () => ({ status_code: 200, image: { url: 'https://imgur.la/images/new.png' } }),
+    }));
+    const { body } = await upload();
+    const form = new FormData();
+    form.append('pack', JSON.stringify({ ...validPack(), id: body.id, version: '1.0.1' }));
+    form.append('cover_file', pngFile());
+    form.append('manageKey', body.manageKey);
+    const res = await worker.fetch(new Request('https://t.local/api/packs/' + body.id, { method: 'PUT', body: form }), envWithKey());
+    expect(res.status).toBe(200);
+    const detail = await (await worker.fetch(get('/api/packs/' + body.id), envWithKey())).json();
+    expect(detail.pack.cover).toBe('https://imgur.la/images/new.png');
+    expect(detail.pack.version).toBe('1.0.1');
+  });
+
+  it('uploadCoverToImageHost：坏 key/非 JSON 响应 → 响亮报错', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403, json: async () => null }));
+    await expect(uploadCoverToImageHost(pngFile(), { IMGUR_LA_API_KEY: 'x' })).rejects.toThrow(/图床上传失败/);
   });
 });

@@ -137,6 +137,7 @@
   .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
   .install-state { color: var(--muted); margin-right: auto; }
   .hint { color: var(--muted); font-size: 12px; }
+  .cover-preview { max-width: 220px; max-height: 140px; border-radius: 8px; border: 1px solid var(--line); margin-top: 6px; object-fit: contain; background: var(--bg-3); }
   .status-line { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; }
   .error-text { color: var(--danger); font-size: 13px; }
   .loading, .empty { color: var(--muted); padding: 24px 0; }
@@ -264,7 +265,11 @@
       <label class="field"><span class="field-label">作者名 *</span><input id="upAuthor" type="text"></label>
       <label class="field"><span class="field-label">Discord（选填）</span><input id="upDiscord" type="text"></label>
       <label class="field"><span class="field-label">标签（逗号分隔）</span><input id="upTags" type="text"></label>
-      <label class="field full"><span class="field-label">封面图 URL（选填）</span><input id="upCover" type="text" placeholder="https://…/cover.png"></label>
+      <label class="field full"><span class="field-label">封面图（选填，不传则用占位图）</span>
+        <input id="upCover" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp">
+        <span class="hint">图片会上传到工坊图床（长期有效）；外链一律不收——会直接失效或被防盗链</span>
+        <img id="upCoverPreview" class="cover-preview" hidden alt="封面预览">
+      </label>
       <label class="field full"><span class="field-label">简介 *（列表卡片显示）</span><textarea id="upDesc" rows="3"></textarea></label>
     </div>
 
@@ -864,7 +869,12 @@ async function openEdit(pack, key) {
   $('#upAuthor').value = full.author?.name ?? '';
   $('#upDiscord').value = full.author?.discord ?? '';
   $('#upTags').value = (full.tags ?? []).join(', ');
-  $('#upCover').value = full.cover ?? '';
+  { // 封面是文件：编辑时显示现有缩略图，重新选择文件才更换
+    const preview = $('#upCoverPreview');
+    if (full.cover) { preview.src = full.cover; preview.hidden = false; }
+    else { preview.hidden = true; preview.removeAttribute('src'); }
+    $('#upCover').value = '';
+  }
   $('#upDesc').value = full.description ?? '';
   const section = SECTIONS[full.type];
   if (typeof section?.fill === 'function') section.fill(full);
@@ -2145,7 +2155,7 @@ function packBase() {
     author: { name: $('#upAuthor').value.trim(), discord: $('#upDiscord').value.trim() },
     tags: splitList($('#upTags').value),
     description: $('#upDesc').value,
-    cover: $('#upCover').value.trim(),
+    cover: '', // 封面由服务端写（multipart 代传图床）；表单只有文件，没有 URL
     requires: { cardVersion: '' },
   };
 }
@@ -2155,7 +2165,9 @@ function validateCommon(pack) {
   if (!/^\d+\.\d+\.\d+$/.test(pack.version)) return '版本号须为 x.y.z（如 1.0.0）';
   if (!pack.author.name) return '请填写作者名';
   if (!pack.description.trim()) return '请填写简介（列表卡片要显示）';
-  if (pack.cover && !/^https?:\/\/[^\s"'<>\\]+$/.test(pack.cover)) return '封面须是 http(s) 图片链接，且不含空白 / 引号 / 尖括号';
+  const coverFile = $('#upCover').files?.[0];
+  if (coverFile && !/^image\/(png|jpe?g|gif|webp|avif|bmp)$/.test(coverFile.type)) return '封面只接受图片文件（png/jpg/gif/webp/avif/bmp）';
+  if (coverFile && coverFile.size > 10 * 1024 * 1024) return '封面图过大（上限 10MB）';
   return '';
 }
 
@@ -2170,6 +2182,19 @@ function openUpload() {
   // 若列表正筛选在某个类型，上传默认跟随该类型
   setUploadType(W.PACK_TYPE_LABEL[state.type] ? state.type : 'dungeon');
 }
+
+// 封面文件选择 → 即时预览
+$('#upCover').addEventListener('change', () => {
+  const file = $('#upCover').files?.[0];
+  const preview = $('#upCoverPreview');
+  if (file && /^image\//.test(file.type)) {
+    preview.src = URL.createObjectURL(file);
+    preview.hidden = false;
+  } else {
+    preview.hidden = true;
+    preview.removeAttribute('src');
+  }
+});
 
 async function submitUpload() {
   const errorBox = $('#upError');
@@ -2196,14 +2221,31 @@ async function submitUpload() {
   const submit = $('#upSubmit');
   submit.disabled = true;
   try {
+    const coverFile = $('#upCover').files?.[0];
     if (editing) {
-      await W.api.update(editing.id, editing.key, pack);
+      if (coverFile) {
+        const form = new FormData();
+        form.append('pack', JSON.stringify(pack));
+        form.append('cover_file', coverFile);
+        form.append('manageKey', editing.key);
+        await W.api.updateForm(editing.id, form);
+      } else {
+        await W.api.update(editing.id, editing.key, pack);
+      }
       toast('已保存修改');
       showListView(); // 关掉上传视图并清掉编辑态
       await loadList({ reset: true });
       openDetail(editing.id);
     } else {
-      const res = await W.api.upload(pack);
+      let res;
+      if (coverFile) {
+        const form = new FormData();
+        form.append('pack', JSON.stringify(pack));
+        form.append('cover_file', coverFile);
+        res = await W.api.uploadForm(form);
+      } else {
+        res = await W.api.upload(pack);
+      }
       showManageKey(res.id, res.manageKey);
     }
   } catch (error) {

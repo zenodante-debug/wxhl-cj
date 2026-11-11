@@ -185,6 +185,81 @@ export async function bumpDownloads(db: D1Database, id: string): Promise<void> {
 const MAX_PACK_BYTES = 256 * 1024;
 const MAX_NAME_LEN = 100;
 const MAX_ENTRIES = 100;
+// 封面图床（imgur.la，Chevereto）：玩家只能传文件，服务端用工坊主账号的 key 代传进固定相册，
+// 避免外链过期/防盗链。key 存 Worker secret（IMGUR_LA_API_KEY），页面拿不到。
+const IMAGE_HOST_URL = 'https://imgur.la/api/1/upload';
+const IMAGE_ALBUM_ID = '6Zxd0'; // 相册「创意工坊」
+const MAX_COVER_BYTES = 10 * 1024 * 1024; // 图床单文件上限
+const COVER_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
+
+/** 把封面文件代传到图床；返回直链。任何失败都响亮报错（上传动作整体失败，不写半个包）。 */
+export async function uploadCoverToImageHost(file: File, env: { IMGUR_LA_API_KEY?: string }): Promise<string> {
+  const key = env.IMGUR_LA_API_KEY;
+  if (!key) throw new Error('服务端未配置图床密钥（IMGUR_LA_API_KEY），请联系工坊主');
+  if (!COVER_TYPES.has(file.type)) throw new Error(`封面只接受图片（png/jpg/gif/webp/avif/bmp），收到 ${file.type || '未知类型'}`);
+  if (file.size > MAX_COVER_BYTES) throw new Error(`封面图过大（上限 ${MAX_COVER_BYTES / 1024 / 1024}MB）`);
+  const form = new FormData();
+  form.append('source', file);
+  form.append('album_id', IMAGE_ALBUM_ID);
+  form.append('format', 'json');
+  const res = await fetch(IMAGE_HOST_URL, { method: 'POST', headers: { 'X-API-Key': key }, body: form });
+  let data: any = null;
+  try {
+    data = await res.json();
+  } catch {
+    // 非 JSON 响应按失败处理
+  }
+  if (!res.ok || data?.status_code !== 200 || typeof data?.image?.url !== 'string' || !data.image.url) {
+    throw new Error(`图床上传失败（HTTP ${res.status}）${typeof data?.error?.message === 'string' ? '：' + data.error.message : ''}`);
+  }
+  return data.image.url;
+}
+
+/** 读上传请求：JSON 体（无图）或 multipart（pack JSON + cover_file）。cover 一律由服务端写。 */
+async function readPackRequest(request: Request, env: { IMGUR_LA_API_KEY?: string }): Promise<
+  | { ok: true; pack: unknown; manageKey: string }
+  | { ok: false; response: Response }
+> {
+  if (request.headers.get('Content-Type')?.includes('multipart/form-data')) {
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return { ok: false, response: err('表单不是合法的 multipart', 400) };
+    }
+    const packText = form.get('pack');
+    if (typeof packText !== 'string') return { ok: false, response: err('表单缺少 pack 字段', 400) };
+    if (packText.length > MAX_PACK_BYTES) return { ok: false, response: err(`包体过大（上限 ${MAX_PACK_BYTES / 1024}KB）`, 413) };
+    let pack: any;
+    try {
+      pack = JSON.parse(packText);
+    } catch {
+      return { ok: false, response: err('pack 字段不是合法 JSON', 400) };
+    }
+    const file = form.get('cover_file');
+    if (file instanceof File && file.size > 0) {
+      // 这两类是客户端给的坏文件 → 422；图床/密钥问题 → 502（在 uploadCoverToImageHost 抛出）
+      if (!COVER_TYPES.has(file.type)) return { ok: false, response: err(`封面只接受图片（png/jpg/gif/webp/avif/bmp），收到 ${file.type || '未知类型'}`, 422) };
+      if (file.size > MAX_COVER_BYTES) return { ok: false, response: err(`封面图过大（上限 ${MAX_COVER_BYTES / 1024 / 1024}MB）`, 422) };
+      try {
+        pack.cover = await uploadCoverToImageHost(file, env);
+      } catch (e) {
+        return { ok: false, response: err(e instanceof Error ? e.message : '图床上传失败', 502) };
+      }
+    }
+    const manageKey = typeof form.get('manageKey') === 'string' ? (form.get('manageKey') as string) : '';
+    return { ok: true, pack, manageKey };
+  }
+  const text = await request.text();
+  if (text.length > MAX_PACK_BYTES) return { ok: false, response: err(`包体过大（上限 ${MAX_PACK_BYTES / 1024}KB）`, 413) };
+  let pack: unknown;
+  try {
+    pack = JSON.parse(text);
+  } catch {
+    return { ok: false, response: err('请求体不是合法 JSON', 400) };
+  }
+  return { ok: true, pack, manageKey: '' };
+}
 
 export function genPackId(): string {
   const alphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -351,15 +426,9 @@ export default {
       }
 
       if (url.pathname === '/api/packs' && request.method === 'POST') {
-        const text = await request.text();
-        if (text.length > MAX_PACK_BYTES) return err(`包体过大（上限 ${MAX_PACK_BYTES / 1024}KB）`, 413);
-        let body: unknown;
-        try {
-          body = JSON.parse(text);
-        } catch {
-          return err('请求体不是合法 JSON', 400);
-        }
-        const checked = validatePack(body);
+        const read = await readPackRequest(request, env);
+        if (!read.ok) return read.response;
+        const checked = validatePack(read.pack);
         if (!checked.ok) return err(checked.error, 422);
         checked.pack.id = genPackId(); // id 一律服务端生成
         // id 撞车重试一次（Review Focus #5）
@@ -372,13 +441,22 @@ export default {
       }
 
       if (detailMatch && request.method === 'PUT') {
+        // multipart 时 pack 与 manageKey 都在表单里（readPackRequest 一次性读出，请求体只能读一次）；JSON 时照旧
+        const isMultipart = request.headers.get('Content-Type')?.includes('multipart/form-data');
         let body: any;
-        try {
-          body = await request.json();
-        } catch {
-          return err('请求体不是合法 JSON', 400);
+        if (isMultipart) {
+          const read = await readPackRequest(request, env);
+          if (!read.ok) return read.response;
+          if (!read.manageKey) return err('缺少 manageKey', 400);
+          body = { manageKey: read.manageKey, pack: read.pack };
+        } else {
+          try {
+            body = await request.json();
+          } catch {
+            return err('请求体不是合法 JSON', 400);
+          }
+          if (typeof body?.manageKey !== 'string' || !body.manageKey) return err('缺少 manageKey', 400);
         }
-        if (typeof body?.manageKey !== 'string' || !body.manageKey) return err('缺少 manageKey', 400);
         const checked = validatePack(body.pack);
         if (!checked.ok) return err(checked.error, 422);
         checked.pack.id = detailMatch[1];

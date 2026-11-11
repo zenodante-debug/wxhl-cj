@@ -294,6 +294,8 @@ export const api = {
   upload: pack => callApi('/api/packs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pack) }),
   update: (id, manageKey, pack) =>
     callApi(`/api/packs/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manageKey, pack }) }),
+  uploadForm: form => callApi('/api/packs', { method: 'POST', body: form }), // FormData：浏览器自己带 multipart boundary，不能手设 Content-Type
+  updateForm: (id, form) => callApi('/api/packs/' + id, { method: 'PUT', body: form }),
   remove: (id, manageKey) =>
     callApi(`/api/packs/${id}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manageKey }) }),
   // 管理端点：纯 HTTP，键在请求体里；密钥不对时服务端回 403
