@@ -42,6 +42,7 @@
           </svg>
         </button>
         <span class="detail-name">{{ current.name }}</span>
+        <span class="detail-fav">好感度 {{ favorText(current.name) }}</span>
         <span class="detail-idx">{{ idx + 1 }}/{{ current.images.length }}</span>
       </div>
       <div class="detail-stage" @touchstart.passive="onTouchStart" @touchend="onTouchEnd">
@@ -65,6 +66,7 @@
           <span class="char-count">{{ c.images.length }} 张</span>
         </div>
         <span class="char-name">{{ c.name }}</span>
+        <span class="char-fav">❤ {{ favorText(c.name) }}</span>
       </div>
     </div>
   </div>
@@ -73,6 +75,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { fetchGallery, type GalleryCharacter, type GalleryImage, type GalleryManifest } from './api';
+import { readRelations, type Relation } from './relations';
 
 const emit = defineEmits<{ close: [] }>();
 
@@ -81,6 +84,14 @@ const loading = ref(false);
 const error = ref('');
 const current = ref<GalleryCharacter | null>(null);
 const idx = ref(0);
+const relations = ref<Record<string, Relation>>({});
+
+/** 好感度展示：读不到记录显示「没有」 */
+function favorText(name: string): string {
+  const rel = relations.value[name];
+  if (!rel) return '没有';
+  return String(rel.好感度 ?? 0) + (rel.关系 ? ' · ' + rel.关系 : '');
+}
 
 const currentImage = computed<GalleryImage | null>(() => current.value?.images[idx.value] ?? null);
 const headerTotal = computed(() => {
@@ -93,6 +104,7 @@ const headerTotal = computed(() => {
 async function load() {
   loading.value = true;
   error.value = '';
+  relations.value = readRelations();
   try {
     manifest.value = await fetchGallery();
     // 刷新后若正在看的角色/图片已消失，回网格
@@ -109,6 +121,7 @@ async function load() {
 }
 
 function openChar(c: GalleryCharacter) {
+  relations.value = readRelations();
   current.value = c;
   idx.value = 0;
 }
@@ -290,6 +303,17 @@ onMounted(load);
   font-size: 13px;
   text-align: center;
   color: #cfd3dc;
+}
+
+.char-fav {
+  font-size: 11px;
+  text-align: center;
+  color: #a08a90;
+}
+
+.detail-fav {
+  font-size: 12px;
+  color: #c08090;
 }
 
 .detail-bar {

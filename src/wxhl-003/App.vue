@@ -707,6 +707,13 @@
                 </div>
               </div>
             </div>
+            <div class="set-block">
+              <div class="set-label">角色立绘（图鉴云相册）</div>
+              <GalleryWallpaperPicker
+                :model-value="store.settings.wallpaper"
+                @select="store.settings.wallpaper = $event"
+              />
+            </div>
           </div>
         </div>
 
@@ -2508,6 +2515,7 @@ import MarketView from './market/MarketView.vue';
 import { useMarketStore } from './market/store';
 import RankView from './rank/RankView.vue';
 import GalleryView from './gallery/GalleryView.vue';
+import GalleryWallpaperPicker from './gallery/GalleryWallpaperPicker.vue';
 import CraftingView from './crafting/CraftingView.vue';
 import {
   isNewbieDungeon,
