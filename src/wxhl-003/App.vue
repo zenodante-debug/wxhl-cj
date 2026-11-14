@@ -190,6 +190,17 @@
                 <span class="app-label">回廊交易所</span>
                 <span class="app-sub">{{ appSubs.exchange }}</span>
               </div>
+              <div class="app-icon-wrapper" @click="openGallery">
+                <div class="app-icon gallery-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="9" cy="9" r="2" />
+                    <path d="M21 15l-5-5L5 21" />
+                  </svg>
+                </div>
+                <span class="app-label">角色图鉴</span>
+                <span class="app-sub">{{ appSubs.gallery }}</span>
+              </div>
               <div class="app-icon-wrapper" @click="openSettings">
                 <div class="app-icon settings-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -2446,6 +2457,11 @@
           <RankView @close="goDesktop" />
         </div>
 
+        <!-- ============ GALLERY（角色图鉴） ============ -->
+        <div v-if="currentView === 'gallery'" class="app-page">
+          <GalleryView @close="goDesktop" />
+        </div>
+
         <!-- ============ STATUSBAR ============ -->
         <div v-if="currentView === 'statusbar'" class="app-page sb-page">
           <div class="app-header">
@@ -2491,6 +2507,7 @@ import { NOTICE_ITEMS, loadNoticeSeen, saveNoticeSeen } from './notice';
 import MarketView from './market/MarketView.vue';
 import { useMarketStore } from './market/store';
 import RankView from './rank/RankView.vue';
+import GalleryView from './gallery/GalleryView.vue';
 import CraftingView from './crafting/CraftingView.vue';
 import {
   isNewbieDungeon,
@@ -2581,7 +2598,7 @@ function isMobileLayout(): boolean {
 // ============ 状态 ============
 const expanded = ref(false);
 const currentView = ref<
-  'desktop' | 'forum' | 'settings' | 'career' | 'dungeon' | 'arena' | 'dungeonRoll' | 'settlement' | 'statusbar' | 'market' | 'crafting'
+  'desktop' | 'forum' | 'settings' | 'career' | 'dungeon' | 'arena' | 'dungeonRoll' | 'settlement' | 'statusbar' | 'market' | 'crafting' | 'gallery'
 >('desktop');
 const settingsPage = ref('');
 const activeThread = ref<ForumThread | null>(null);
@@ -2710,6 +2727,7 @@ const appSubs = computed(() => ({
   crafting: '千锤百炼，巧夺天工',
   rank: '以等级论高下',
   exchange: '低吸高抛，愿赌服输',
+  gallery: '回廊群像',
   settlement: '结算空间',
   statusbar: idle.name,
 }));
@@ -2812,6 +2830,11 @@ function openCrafting() {
 
 function openRank() {
   currentView.value = 'rank';
+}
+
+/** 角色图鉴：云端 Worker 抓 imgur.la 相册出分组图链（src/wxhl-003/gallery） */
+function openGallery() {
+  currentView.value = 'gallery';
 }
 
 /** 回廊交易所（wxhl-cg 脚本）：先走 window.parent 同源直连，再回退 waitGlobalInitialized */
@@ -4297,6 +4320,10 @@ onUnmounted(() => {
 .exchange-icon {
   background: linear-gradient(135deg, #1a3a2a, #0f2018);
   border: 1.5px solid rgba(48, 164, 108, 0.35);
+}
+.gallery-icon {
+  background: linear-gradient(135deg, #2a1a3a, #170f20);
+  border: 1.5px solid rgba(148, 108, 200, 0.35);
 }
 .crafting-icon {
   background: linear-gradient(135deg, #3a2410, #20140a);
