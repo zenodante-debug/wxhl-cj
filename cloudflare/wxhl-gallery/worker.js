@@ -63,8 +63,16 @@ export function characterOf(title) {
   return name || '未命名';
 }
 
+/** 排序键：标题 `-`/`－` 后结尾的纯数字（雪莉-2 → 2）；无数字结尾 → Infinity 排最后 */
+function sortKeyOf(title) {
+  const m = /[-－](\d+)\s*$/.exec(String(title));
+  return m ? Number(m[1]) : Infinity;
+}
+
 /**
- * 分组：角色顺序 = 各组首图出现先后（列表本身是 date_desc，首图最新者排前）；组内保持原序。
+ * 分组：角色顺序 = 各组首图出现先后（列表本身是 date_desc，首图最新者排前）。
+ * 组内按 `-数字` 升序（xx-x 命名约定：雪莉-1 在最前、当封面；数值比较非字典序），
+ * 无数字结尾的保持原相对顺序排在最后（Array.sort 稳定）。
  * @param {RawImage[]} images
  * @returns {{ name: string, images: RawImage[] }[]}
  */
@@ -79,7 +87,10 @@ export function groupCharacters(images) {
     }
     byName.get(name).push(img);
   }
-  return order.map(name => ({ name, images: byName.get(name) }));
+  return order.map(name => ({
+    name,
+    images: byName.get(name).sort((a, b) => sortKeyOf(a.title) - sortKeyOf(b.title)),
+  }));
 }
 
 // ================================================================

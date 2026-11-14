@@ -231,3 +231,23 @@ describe('HTTP 入口 /gallery', () => {
     expect(calls.filter(c => c.url.includes('/json'))).toHaveLength(2); // 只有首轮的两页
   });
 });
+
+describe('数字排序（xx-x 命名）', () => {
+  const img = (title, id) => ({
+    id,
+    title,
+    thumb: 'https://imgur.la/images/x/' + id + '.th.jpg',
+    full: 'https://imgur.la/images/x/' + id + '.jpg',
+    viewer: 'https://imgur.la/image/' + id,
+  });
+
+  it('组内按 -数字 升序（数值比较，-10 排在 -2 后面）', () => {
+    const chars = groupCharacters([img('雪莉-2', 'a'), img('雪莉-10', 'b'), img('雪莉-1', 'c')]);
+    expect(chars[0].images.map(i => i.title)).toEqual(['雪莉-1', '雪莉-2', '雪莉-10']);
+  });
+
+  it('无数字结尾的条目排在有数字之后，保持原相对顺序', () => {
+    const chars = groupCharacters([img('雪莉-测试', 'a'), img('雪莉-1', 'b'), img('雪莉-日常', 'c')]);
+    expect(chars[0].images.map(i => i.title)).toEqual(['雪莉-1', '雪莉-测试', '雪莉-日常']);
+  });
+});
