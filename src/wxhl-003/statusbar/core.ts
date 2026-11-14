@@ -1161,7 +1161,12 @@ export function mountStatusbar(
         dodgeVal = _.get(der, '闪避值', 0),
         moveVal = _.get(der, '移动距离', 0),
         loadCur = _.get(der, '负重_当前', 0),
-        loadMax = _.get(der, '负重_上限', 0);
+        loadMax = _.get(der, '负重_上限', 0),
+        reduceVal = _.get(der, '减伤率', 0),
+        critRateVal = _.get(der, '暴击率', 5),
+        critMultVal = _.get(der, '暴击倍率', 1.5),
+        actionsVal = _.get(der, '行动次数', 1),
+        tenacityVal = _.get(der, '韧性', 0);
 
       const job = _.get(m, '职业', {}),
         jobName = _.get(job, '名称', '');
@@ -1466,6 +1471,14 @@ export function mountStatusbar(
           ' / ' +
           loadMax +
           'kg</span></div>';
+      h += '</div>';
+      /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动/韧性）：敌我都显示，战斗需要 */
+      h += '<div class="grid-2" style="margin-top:2px;">';
+      h += '<div class="row"><span class="label">减伤率</span><span class="value-dim">' + reduceVal + '%</span></div>';
+      h += '<div class="row"><span class="label">暴击率</span><span class="value-dim">' + critRateVal + '%</span></div>';
+      h += '<div class="row"><span class="label">暴击倍率</span><span class="value-dim">×' + critMultVal + '</span></div>';
+      h += '<div class="row"><span class="label">行动</span><span class="value-dim">' + actionsVal + '</span></div>';
+      h += '<div class="row"><span class="label">韧性</span><span class="value-dim">' + tenacityVal + '%</span></div>';
       h += '</div>';
       h += '</div>';
 
