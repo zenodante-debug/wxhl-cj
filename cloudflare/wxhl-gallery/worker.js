@@ -76,3 +76,117 @@ export function groupCharacters(images) {
   }
   return order.map(name => ({ name, images: byName.get(name) }));
 }
+
+// ================================================================
+// 抓取编排 + HTTP 入口
+// ================================================================
+
+/** 翻页硬上限（Chevereto 每页 24 张，20 页 = 480 张），防 seekEnd 异常导致死循环 */
+export const PAGE_CAP = 20;
+/** /gallery 响应缓存秒数 */
+export const CACHE_TTL = 600;
+
+const JSON_API = 'https://imgur.la/json';
+
+/**
+ * 抓整个相册：GET 相册页建会话拿 auth_token → POST /json 按 seek 游标翻页。
+ * @param {typeof fetch} [fetchImpl] 可注入，测试不碰网络
+ * @returns {Promise<RawImage[]>}
+ */
+export async function scrapeAlbum(fetchImpl = fetch) {
+  const pageRes = await fetchImpl(ALBUM_URL);
+  if (!pageRes.ok) throw new Error('相册页请求失败 HTTP ' + pageRes.status);
+  const setCookies = pageRes.headers.getSetCookie?.() ?? [];
+  const cookieHeader = (setCookies.length ? setCookies : [pageRes.headers.get('set-cookie')])
+    .filter(Boolean)
+    .map(c => c.split(';')[0])
+    .join('; ');
+  const html = await pageRes.text();
+  const m = /auth_token = "([a-f0-9]{40})"/.exec(html);
+  if (!m) throw new Error('相册页未找到 auth_token（图床结构可能已变更）');
+  const token = m[1];
+
+  const all = [];
+  let seek = '';
+  for (let page = 1; page <= PAGE_CAP; page++) {
+    const params = new URLSearchParams({
+      action: 'list',
+      list: 'images',
+      from: 'album',
+      albumid: ALBUM_ID,
+      page: String(page),
+      sort: 'date_desc',
+      auth_token: token,
+    });
+    if (seek) params.set('seek', seek);
+    const res = await fetchImpl(JSON_API, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+      body: params.toString(),
+    });
+    if (!res.ok) throw new Error('图床列表接口 HTTP ' + res.status);
+    const data = await res.json();
+    if (data.status_code !== 200) throw new Error('图床列表接口返回 ' + data.status_code);
+    all.push(...parseListItems(data.html ?? ''));
+    if (!data.seekEnd) break;
+    seek = data.seekEnd;
+  }
+  return all;
+}
+
+/**
+ * @param {RawImage[]} images
+ * @returns {{ updated: string, characters: { name: string, images: RawImage[] }[] }}
+ */
+export function buildManifest(images) {
+  return { updated: new Date().toISOString(), characters: groupCharacters(images) };
+}
+
+const CORS = { 'Access-Control-Allow-Origin': '*' };
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: { ...CORS, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': '*' },
+      });
+    }
+    if (url.pathname !== '/gallery') {
+      return new Response('not found', { status: 404, headers: CORS });
+    }
+    // Node 测试环境没有 caches 全局：守卫跳过缓存，功能照常
+    const cache = typeof caches !== 'undefined' ? caches.default : null;
+    try {
+      if (cache) {
+        const hit = await cache.match(request);
+        if (hit) return hit;
+      }
+      const manifest = buildManifest(await scrapeAlbum());
+      const res = new Response(JSON.stringify(manifest), {
+        status: 200,
+        headers: {
+          ...CORS,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=' + CACHE_TTL,
+        },
+      });
+      if (cache) {
+        const put = cache.put(request, res.clone());
+        if (ctx?.waitUntil) ctx.waitUntil(put);
+        else await put;
+      }
+      return res;
+    } catch (e) {
+      // 响亮失败：把抓取原因原文回给前端展示，绝不静默回空清单
+      return new Response(String(e?.message ?? e), {
+        status: 502,
+        headers: { ...CORS, 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+  },
+};

@@ -2,8 +2,8 @@
 // 角色图鉴 Worker：解析层（Task 1）+ HTTP 层（Task 2）
 // fixture 是 imgur.la（Chevereto 4）线上真实抓取的列表项 HTML，结构变化时应重抓（见 README）。
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
-import { characterOf, groupCharacters, parseListItems } from './worker.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import worker, { characterOf, groupCharacters, parseListItems, scrapeAlbum } from './worker.js';
 
 const fixture = readFileSync(new URL('./fixtures/list-page.html', import.meta.url), 'utf-8');
 
@@ -73,5 +73,142 @@ describe('groupCharacters', () => {
 
   it('空输入返回空数组', () => {
     expect(groupCharacters([])).toEqual([]);
+  });
+});
+
+// ================================================================
+// Task 2：抓取编排 + HTTP 入口
+// ================================================================
+
+const TOKEN40 = 'a'.repeat(40);
+const ALBUM_HTML = `<html><script>PF.obj.config.auth_token = "${TOKEN40}";</script></html>`;
+
+/** 造一条结构真实的列表项（fixture 已证明结构，这里只需可变 id/title） */
+function makeItem(id, title) {
+  const obj = {
+    id_encoded: id,
+    title,
+    image: { url: `https://imgur.la/images/2026/11/14/${id}.jpg` },
+    thumb: { url: `https://imgur.la/images/2026/11/14/${id}.th.jpg` },
+  };
+  return `<div class="list-item fixed-size c8" data-id="${id}" data-object='${encodeURIComponent(JSON.stringify(obj))}'></div>`;
+}
+
+function jsonRes(payload) {
+  return new Response(JSON.stringify(payload), { status: 200 });
+}
+
+/** 两页抓取的 mock：page1 = fixture(3 项) + seekEnd CURSOR2；page2 = 2 项 + seekEnd '' */
+function stubTwoPages() {
+  const calls = [];
+  const mock = vi.fn(async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/json')) {
+      const body = String(init.body ?? '');
+      if (body.includes('seek=CURSOR2')) {
+        return jsonRes({ status_code: 200, html: makeItem('d01', '雪莉-战斗') + makeItem('e02', '白夜'), seekEnd: '' });
+      }
+      return jsonRes({ status_code: 200, html: fixture, seekEnd: 'CURSOR2' });
+    }
+    return new Response(ALBUM_HTML, { status: 200, headers: { 'set-cookie': 'CHV=abc; Path=/' } });
+  });
+  vi.stubGlobal('fetch', mock);
+  return calls;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('scrapeAlbum', () => {
+  it('翻页合并：两页 5 项，第二次带 seek=CURSOR2 与 Cookie 头', async () => {
+    const calls = stubTwoPages();
+    const items = await scrapeAlbum();
+    expect(items).toHaveLength(5);
+    const posts = calls.filter(c => c.url.includes('/json'));
+    expect(posts).toHaveLength(2);
+    expect(String(posts[1].init.body)).toContain('seek=CURSOR2');
+    expect(posts[0].init.headers.Cookie ?? posts[0].init.headers.cookie).toContain('CHV=abc');
+  });
+
+  it('相册页没有 auth_token → 响亮失败', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>no token</html>', { status: 200 })));
+    await expect(scrapeAlbum()).rejects.toThrow(/auth_token/);
+  });
+
+  it('列表接口 status_code 非 200 → 响亮失败', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).includes('/json')) return jsonRes({ status_code: 500 });
+      return new Response(ALBUM_HTML, { status: 200 });
+    }));
+    await expect(scrapeAlbum()).rejects.toThrow(/500/);
+  });
+
+  it('seekEnd 永不为空时 20 页硬上限防死循环', async () => {
+    let jsonCalls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).includes('/json')) {
+        jsonCalls++;
+        return jsonRes({ status_code: 200, html: makeItem('x' + jsonCalls, '雪莉'), seekEnd: 'NEVER' });
+      }
+      return new Response(ALBUM_HTML, { status: 200 });
+    }));
+    const items = await scrapeAlbum();
+    expect(jsonCalls).toBe(20);
+    expect(items).toHaveLength(20);
+  });
+});
+
+describe('HTTP 入口 /gallery', () => {
+  it('成功：200 + JSON + CORS + Cache-Control，characters 按标题分组', async () => {
+    stubTwoPages();
+    const res = await worker.fetch(new Request('https://t.local/gallery'), {}, {});
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toContain('application/json');
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=600');
+    const body = await res.json();
+    expect(body.updated).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    const names = body.characters.map(c => c.name);
+    expect(names).toContain('雪莉');
+    expect(names).toContain('白夜');
+    const xueli = body.characters.find(c => c.name === '雪莉');
+    expect(xueli.images.some(i => i.id === 'd01')).toBe(true);
+  });
+
+  it('抓取失败：502 + CORS 头 + 错误文本', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('网络炸了'); }));
+    const res = await worker.fetch(new Request('https://t.local/gallery'), {}, {});
+    expect(res.status).toBe(502);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(await res.text()).toContain('网络炸了');
+  });
+
+  it('未知路径 404', async () => {
+    const res = await worker.fetch(new Request('https://t.local/'), {}, {});
+    expect(res.status).toBe(404);
+  });
+
+  it('OPTIONS 预检：204 + CORS 头', async () => {
+    const res = await worker.fetch(new Request('https://t.local/gallery', { method: 'OPTIONS' }), {}, {});
+    expect(res.status).toBe(204);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(res.headers.get('Access-Control-Allow-Methods')).toContain('GET');
+  });
+
+  it('有 caches 时第二次请求命中缓存、不再抓取', async () => {
+    const calls = stubTwoPages();
+    const store = new Map();
+    vi.stubGlobal('caches', {
+      default: {
+        match: async req => store.get(req.url),
+        put: async (req, res) => store.set(req.url, res),
+      },
+    });
+    const res1 = await worker.fetch(new Request('https://t.local/gallery'), {}, {});
+    expect(res1.status).toBe(200);
+    const res2 = await worker.fetch(new Request('https://t.local/gallery'), {}, {});
+    expect(res2.status).toBe(200);
+    expect(calls.filter(c => c.url.includes('/json'))).toHaveLength(2); // 只有首轮的两页
   });
 });
