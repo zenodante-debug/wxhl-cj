@@ -75,7 +75,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { fetchGallery, type GalleryCharacter, type GalleryImage, type GalleryManifest } from './api';
-import { readRelations, type Relation } from './relations';
+import { findRelation, readRelations, type Relation } from './relations';
 
 const emit = defineEmits<{ close: [] }>();
 
@@ -86,9 +86,9 @@ const current = ref<GalleryCharacter | null>(null);
 const idx = ref(0);
 const relations = ref<Record<string, Relation>>({});
 
-/** 好感度展示：读不到记录显示「没有」 */
+/** 好感度展示：读不到记录显示「没有」（简写名走唯一前缀匹配，见 relations.findRelation） */
 function favorText(name: string): string {
-  const rel = relations.value[name];
+  const rel = findRelation(relations.value, name);
   if (!rel) return '没有';
   return String(rel.好感度 ?? 0) + (rel.关系 ? ' · ' + rel.关系 : '');
 }

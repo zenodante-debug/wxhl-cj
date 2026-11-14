@@ -16,3 +16,13 @@ export function readRelations(): Record<string, Relation> {
     return {};
   }
 }
+
+/** 按图鉴名查关系记录：精确匹配优先；匹配不上走简写匹配——变量键与图鉴名互为前缀且候选唯一才采用
+ *  （如 爱丽丝 ↔ 爱丽丝·皮尔斯）。候选不唯一返回 null：宁可显示「没有」也不张冠李戴。 */
+export function findRelation(relations: Record<string, Relation>, name: string): Relation | null {
+  if (!name) return null;
+  const exact = relations[name];
+  if (exact) return exact;
+  const candidates = Object.keys(relations).filter(k => k.startsWith(name) || name.startsWith(k));
+  return candidates.length === 1 ? relations[candidates[0]] : null;
+}
