@@ -14,6 +14,7 @@ import imgCon from './assets/cons.webp?url';
 import imgPer from './assets/per.webp?url';
 import { deposit, loadStorage, saveStorage, withdraw, type StorageRoom } from './storage';
 import { 位阶修正值系数, 位阶属性软上限, 位阶档位, 位阶等级上限 } from './tier';
+import { 计算战斗衍生 } from './derivedCombat';
 import { editSpan, editText, escapeAttr } from './editable';
 import { canUseHubFacility, HUB_GATE_HINT } from '../hubGate';
 import { joinPath, renderCareerSection, renderResourceTree, renderSpecialStatusList } from './render';
@@ -389,6 +390,11 @@ export function mountStatusbar(
     const extraDodge = Number(_.get(entity, '衍生属性.闪避额外加成', 0)) || 0;
     const extraMove = Number(_.get(entity, '衍生属性.移动距离额外加成', 0)) || 0;
     const extraLoad = Number(_.get(entity, '衍生属性.负重额外加成', 0)) || 0;
+    const extraReduce = Number(_.get(entity, '衍生属性.减伤率额外加成', 0)) || 0;
+    const extraCritRate = Number(_.get(entity, '衍生属性.暴击率额外加成', 0)) || 0;
+    const extraCritMult = Number(_.get(entity, '衍生属性.暴击倍率额外加成', 0)) || 0;
+    const extraActions = Number(_.get(entity, '衍生属性.行动次数额外加成', 0)) || 0;
+    const extraTenacity = Number(_.get(entity, '衍生属性.韧性额外加成', 0)) || 0;
 
     const jobMAttr = _.get(entity, '职业.主属性加成.属性', ''),
       jobMVal = Number(_.get(entity, '职业.主属性加成.值', 0)) || 0;
@@ -452,6 +458,8 @@ export function mountStatusbar(
     const aPer = Number(_.get(entity, '属性.实际.PER', 5)) || 5;
     const aAgi = Number(_.get(entity, '属性.实际.AGI', 5)) || 5;
     const aStr = Number(_.get(entity, '属性.实际.STR', 5)) || 5;
+    const bAgi = Number(_.get(entity, '属性.基础.AGI', 5)) || 5;
+    const bCon = Number(_.get(entity, '属性.基础.CON', 5)) || 5;
 
     const oldHpMax = Number(_.get(entity, '衍生属性.HP_最大', 0)) || 0;
     const oldMpMax = Number(_.get(entity, '衍生属性.MP_最大', 0)) || 0;
@@ -481,6 +489,25 @@ export function mountStatusbar(
     _.set(entity, '衍生属性.移动距离', move);
     _.set(entity, '衍生属性.负重_上限', maxLoad);
     _.set(entity, '衍生属性.负重_当前', eqWeight);
+
+    /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动次数/韧性）：基础公式由纯函数算，
+       额外加成由正文 AI 写、此处只读合算；防御用上面刚算好的实际防御 */
+    const combat = 计算战斗衍生({
+      实际AGI: aAgi,
+      基础AGI: bAgi,
+      基础CON: bCon,
+      防御: def,
+      减伤率额外加成: extraReduce,
+      暴击率额外加成: extraCritRate,
+      暴击倍率额外加成: extraCritMult,
+      行动次数额外加成: extraActions,
+      韧性额外加成: extraTenacity,
+    });
+    _.set(entity, '衍生属性.减伤率', combat.减伤率);
+    _.set(entity, '衍生属性.暴击率', combat.暴击率);
+    _.set(entity, '衍生属性.暴击倍率', combat.暴击倍率);
+    _.set(entity, '衍生属性.行动次数', combat.行动次数);
+    _.set(entity, '衍生属性.韧性', combat.韧性);
 
     let hpc = Number(_.get(entity, '衍生属性.HP_当前', 0)) || 0;
     let mpc = Number(_.get(entity, '衍生属性.MP_当前', 0)) || 0;
