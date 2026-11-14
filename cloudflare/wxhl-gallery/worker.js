@@ -17,21 +17,26 @@ export const ALBUM_ID = '6ZMlV';
  */
 
 /**
- * 解析 /json 列表响应里的 html：每个列表项的 data-object 属性是 URL 编码 JSON。
- * 单条损坏跳过；列表非空但全部解析失败 → throw（图床改版要响亮失败，不能误判成空相册）。
+ * 解析 /json 列表响应里的 html：每个外层列表项（class 含 list-item 且带 data-id；
+ * list-item-image 等内层 div 没有 data-id）的 data-object 属性是 URL 编码 JSON。
+ * 单条损坏/缺 data-object 跳过；列表非空但全部解析失败 → throw（图床改版要响亮失败，
+ * 不能误判成空相册——包括 data-object 属性整个消失、属性顺序变化等改版形态）。
  * @param {string} html
  * @returns {RawImage[]}
  */
 export function parseListItems(html) {
   const items = [];
   let total = 0;
-  for (const m of html.matchAll(/<div class="list-item\b[^>]*>/g)) {
+  for (const m of html.matchAll(/<div\b[^>]*>/g)) {
     const tag = m[0];
-    if (!tag.includes('data-object=')) continue; // list-item-image 等内层 div
+    const cls = /class="([^"]*)"/.exec(tag)?.[1] ?? '';
+    if (!cls.split(/\s+/).includes('list-item')) continue;
+    if (!/\bdata-id="/.test(tag)) continue; // 内层 div 无 data-id
     total++;
     try {
-      const enc = /data-object='([^']*)'/.exec(tag)[1];
-      const obj = JSON.parse(decodeURIComponent(enc));
+      const enc = /data-object='([^']*)'/.exec(tag);
+      if (!enc) continue; // data-object 属性消失：计入 total 后跳过
+      const obj = JSON.parse(decodeURIComponent(enc[1]));
       const id = obj.id_encoded;
       const full = obj.image?.url ?? obj.medium?.url ?? obj.thumb?.url;
       if (!id || !full) continue;

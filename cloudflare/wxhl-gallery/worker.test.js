@@ -26,12 +26,31 @@ describe('parseListItems', () => {
   });
 
   it('列表非空但全部 data-object 损坏 → throw（图床改版要响亮失败，不能当空相册）', () => {
-    const broken = '<div class="list-item fixed-size" data-object=\'{{{\'></div>';
+    const broken = '<div class="list-item fixed-size" data-id="brk1" data-object=\'{{{\'></div>';
     expect(() => parseListItems(broken)).toThrow(/解析失败|结构/);
   });
 
+  it('data-object 属性整个消失（另一种改版形态）→ 同样 throw，不能静默当空相册', () => {
+    const noObj = '<div class="list-item fixed-size" data-id="x1" data-thumb="https://imgur.la/images/x.th.jpg"></div>';
+    expect(() => parseListItems(noObj)).toThrow(/解析失败|结构/);
+  });
+
+  it('属性顺序变化（class 不在开标签首位）仍可解析', () => {
+    const obj = {
+      id_encoded: 'z9',
+      title: '白夜',
+      image: { url: 'https://imgur.la/images/z9.jpg' },
+      thumb: { url: 'https://imgur.la/images/z9.th.jpg' },
+    };
+    const reordered = `<div data-id="z9" class="list-item fixed-size" data-object='${encodeURIComponent(JSON.stringify(obj))}'></div>`;
+    const items = parseListItems(reordered);
+    expect(items).toHaveLength(1);
+    expect(items[0].id).toBe('z9');
+    expect(items[0].full).toBe('https://imgur.la/images/z9.jpg');
+  });
+
   it('单条损坏跳过，其余正常返回', () => {
-    const broken = '<div class="list-item fixed-size" data-object=\'{{{\'></div>';
+    const broken = '<div class="list-item fixed-size" data-id="brk2" data-object=\'{{{\'></div>';
     const items = parseListItems(broken + fixture);
     expect(items).toHaveLength(3);
   });
