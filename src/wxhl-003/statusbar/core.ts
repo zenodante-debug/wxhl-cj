@@ -1925,6 +1925,17 @@ export function mountStatusbar(
       const extraMove = d('契约者.衍生属性.移动距离额外加成', 0);
       const extraLoad = d('契约者.衍生属性.负重额外加成', 0);
 
+      const reduceVal = d('契约者.衍生属性.减伤率', 0),
+        critRateVal = d('契约者.衍生属性.暴击率', 0),
+        critMultVal = d('契约者.衍生属性.暴击倍率', 0),
+        actionsVal = d('契约者.衍生属性.行动次数', 0),
+        tenacityVal = d('契约者.衍生属性.韧性', 0);
+      const extraReduce = d('契约者.衍生属性.减伤率额外加成', 0);
+      const extraCritRate = d('契约者.衍生属性.暴击率额外加成', 0);
+      const extraCritMult = d('契约者.衍生属性.暴击倍率额外加成', 0);
+      const extraActions = d('契约者.衍生属性.行动次数额外加成', 0);
+      const extraTenacity = d('契约者.衍生属性.韧性额外加成', 0);
+
       $c.find('#der-hp').html(
         editSpan(hpCur, '契约者.衍生属性.HP_当前') +
           ' / ' +
@@ -1961,6 +1972,43 @@ export function mountStatusbar(
           loadMax +
           'kg' +
           (extraLoad ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraLoad})</span>` : ''),
+      );
+      /* 战斗向衍生属性（只读计算值，无「当前值」可手调，故不用 editSpan） */
+      $c.find('#der-reduce').html(
+        reduceVal +
+          '%' +
+          (extraReduce
+            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraReduce}%)</span>`
+            : ''),
+      );
+      $c.find('#der-critrate').html(
+        critRateVal +
+          '%' +
+          (extraCritRate
+            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraCritRate}%)</span>`
+            : ''),
+      );
+      $c.find('#der-critmult').html(
+        '×' +
+          critMultVal +
+          (extraCritMult
+            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraCritMult})</span>`
+            : ''),
+      );
+      $c
+        .find('#der-actions')
+        .html(
+          actionsVal +
+            (extraActions
+              ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraActions})</span>`
+              : ''),
+        );
+      $c.find('#der-tenacity').html(
+        tenacityVal +
+          '%' +
+          (extraTenacity
+            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraTenacity}%)</span>`
+            : ''),
       );
 
       const hpPct = (hpCur / Math.max(hpMax, 1)) * 100,
