@@ -4116,6 +4116,9 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   position: relative;
+  /* flex 子链必须允许收缩：缺了 min-*:0，内容（大图标/大字体）会把整个 view 撑出手机框 */
+  min-height: 0;
+  min-width: 0;
 }
 /* 主页面滚动层：背景/页脚留在原地，内容超出时可滚（滚动条隐藏） */
 .desktop-scroll {
@@ -4127,6 +4130,8 @@ onUnmounted(() => {
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
   -ms-overflow-style: none;
+  padding-bottom: 12px;
+  box-sizing: border-box;
   &::-webkit-scrollbar {
     display: none;
   }
@@ -4267,7 +4272,8 @@ onUnmounted(() => {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  /* minmax(0,1fr)：长标签/大字体时轨道可缩到内容以下，不会把网格撑出手机框 */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px 8px;
   padding: 20px 14px 0;
   justify-items: center;
@@ -4278,6 +4284,9 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  text-align: center;
   transition: transform 0.15s;
   &:active {
     transform: scale(0.88);
@@ -4441,16 +4450,17 @@ onUnmounted(() => {
     background: linear-gradient(90deg, #2a1008, #5a2812);
   }
 }
+/* 翻页器必须在文档流里（曾是 absolute bottom:50px）：桌面内容一高就被挤出手机框、
+   看不见也点不到——这是小屏/大字体设备「翻不了页」的根因 */
 .desktop-pager {
-  position: absolute;
-  bottom: 50px;
-  left: 0;
-  right: 0;
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 14px;
   z-index: 2;
+  margin-top: 8px;
+  flex-shrink: 0;
 }
 .pager-arrow {
   background: none;
@@ -4481,12 +4491,11 @@ onUnmounted(() => {
   background: var(--amber-d, #b48c3c);
 }
 .desktop-footer {
-  position: absolute;
-  bottom: 30px;
-  left: 0;
-  right: 0;
+  position: relative;
   text-align: center;
   z-index: 2;
+  margin: 6px 0 30px;
+  flex-shrink: 0;
   font-size: 10px;
   color: var(--amber-d);
   letter-spacing: 4px;
