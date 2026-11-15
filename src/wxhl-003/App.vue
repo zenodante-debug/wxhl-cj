@@ -2723,6 +2723,22 @@ watch(expanded, v => {
   if (v) refreshIdle();
 });
 
+// 待机铭牌吃 MVU 角色数据（姓名/等级/阶位/军衔/HP/MP/SP）。原先只在挂载与手机展开时刷一次，
+// 玩一轮正文后桌面就是旧快照、得重载手机才刷新。这里补一条外壳级 MVU 订阅，随变量更新实时重读。
+// 与状态栏自带的监听互不冲突：状态栏那条负责「重算+门控写回」，这条只是只读刷新桌面显示。
+let idleMvuListener: EventOnReturn | undefined;
+async function bindIdleMvu() {
+  try {
+    await waitGlobalInitialized('Mvu');
+    idleMvuListener?.stop();
+    idleMvuListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, () => refreshIdle());
+  } catch (e) {
+    console.warn('[wxhl-003] 待机铭牌 MVU 监听绑定失败:', e);
+  }
+}
+onMounted(bindIdleMvu);
+onUnmounted(() => idleMvuListener?.stop());
+
 // ============ 桌面图标状态行 ============
 const appSubs = computed(() => ({
   forum: store.threads.length ? `${store.threads.length} 帖` : '暂无帖子',
