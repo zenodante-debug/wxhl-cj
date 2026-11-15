@@ -305,26 +305,31 @@ export function mountStatusbar(
       const pexpThresholds = [0, 50, 80, 120, 170, 230, 300, 380, 470, 570, 99999];
       const job = _.get(entity, '职业');
       if (job && job.名称 && job.名称 !== '无') {
-        let jobLv = Number(_.get(job, '职业等级', 1)) || 1;
-        let jobPexp = Number(_.get(job, 'PEXP_当前', 0)) || 0;
-        let jobReq = Number(_.get(job, 'PEXP_升级所需', 50)) || pexpThresholds[jobLv] || 50;
-        let jobChanged = false;
+        // PEXP 升级所需前端托管：始终按当前职业等级查阈值，不信存储里的旧值/初始 0（否则一直 0/0、永不升级）
+        const beforeLv = Number(_.get(job, '职业等级', 1)) || 1;
+        const beforePexp = Number(_.get(job, 'PEXP_当前', 0)) || 0;
+        const beforeReq = Number(_.get(job, 'PEXP_升级所需', 0)) || 0;
+        let jobLv = beforeLv;
+        let jobPexp = beforePexp;
+        let jobReq = pexpThresholds[jobLv] ?? 99999;
 
         while (jobPexp >= jobReq && jobReq > 0 && jobLv < 10) {
           jobPexp -= jobReq;
           jobLv++;
-          jobReq = pexpThresholds[jobLv] || 99999;
-          jobChanged = true;
+          jobReq = pexpThresholds[jobLv] ?? 99999;
         }
         if (jobLv >= 10 && jobPexp > 0) {
           jobPexp = 0;
-          jobChanged = true;
         }
 
-        if (jobChanged) {
+        // 升级了 / 升级所需与当前等级不符（含初始 0/0）都写回，并置外层 changed 让门控写回落库。
+        // 原先只在内部置 jobChanged、从不碰外层 changed，于是「纯 PEXP 变动」会被门控整批丢弃
+        //（玩家拿了经验却不升级、AI 也读不到）。队友（小队成员）走同一 isPlayerMode 分支，一并修好。
+        if (jobLv !== beforeLv || jobPexp !== beforePexp || jobReq !== beforeReq) {
           _.set(entity, '职业.职业等级', jobLv);
           _.set(entity, '职业.PEXP_当前', jobPexp);
           _.set(entity, '职业.PEXP_升级所需', jobReq);
+          changed = true;
         }
       }
     }
@@ -352,13 +357,18 @@ export function mountStatusbar(
         if (newArmy !== currentArmy) {
           _.set(entity, '头部.军衔', newArmy);
           _.set(entity, '头部.RP_下一级', newNextRp);
+          changed = true; // 军衔晋升也要落库（与 PEXP 同一个 changed 门控）
         }
       }
 
       const cr = Number(_.get(entity, '头部.CR', 3.0)) || 3.0;
       const att =
         cr >= 10 ? '炼狱' : cr >= 9 ? '期待' : cr >= 7 ? '重视' : cr >= 5 ? '关注' : cr >= 3 ? '观察' : '漠视';
-      _.set(entity, '头部.回廊态度', att);
+      // 态度由 CR 派生：只有真的变了才写并置 changed（避免无谓的门控写回）
+      if (att !== _.get(entity, '头部.回廊态度', '')) {
+        _.set(entity, '头部.回廊态度', att);
+        changed = true;
+      }
     }
 
     /* 装备/职业/天赋/血统属性加成扫描 */
