@@ -24,9 +24,16 @@ Worker 缓存 10 分钟：传图后最迟 10 分钟在手机端刷新可见。
 
 | 方法/路径 | 说明 |
 |---|---|
-| `GET /gallery` | `{ updated, characters: [{ name, images: [{ id, title, thumb, full, viewer }] }] }`。`Cache-Control: public, max-age=600`，CORS `*`。相册为空 → `characters: []`（正常态）。抓取失败 → `502` + 纯文本原因（响亮失败） |
+| `GET /gallery` | `{ updated, characters: [{ name, images: [{ id, title, thumb, full, viewer }] }] }`。`thumb`/`full` 是 `/img` 代理 URL（见下），`viewer` 是 imgur.la 观看页。`Cache-Control: public, max-age=600`，CORS `*`。相册为空 → `characters: []`（正常态）。抓取失败 → `502` + 纯文本原因（响亮失败） |
+| `GET /img?u=<imgur.la 图链>` | 图片代理：转发图床字节，剥掉 Set-Cookie，回 `Cache-Control: public, max-age=31536000, immutable` + Cloudflare edge 缓存。白名单：非 imgur.la 的 `u` → 400 |
 | `OPTIONS /gallery` | CORS 预检 204 |
 | 其他路径 | 404 |
+
+## 图片缓存原理（为什么有 /img 代理）
+
+imgur.la（Chevereto）的图片响应**每次都带旋转的 `Set-Cookie` 会话**，浏览器/WebView 因此拒绝长期缓存——表现为「每次打开图鉴都重新下载」。
+`/img` 代理转发时剥掉会话 Cookie、回一年 immutable 长缓存：**URL 不变 = 浏览器永不再下载；新图 = 新图链 = 自然下载**。
+Cloudflare edge 缓存同时兜底：同一节点第二次请求不回源、不计 Worker 时长。
 
 ## 抓取原理（imgur.la / Chevereto 4）
 

@@ -251,3 +251,66 @@ describe('数字排序（xx-x 命名）', () => {
     expect(chars[0].images.map(i => i.title)).toEqual(['雪莉-1', '雪莉-测试', '雪莉-日常']);
   });
 });
+
+describe('图片代理 /img（浏览器缓存）', () => {
+  const IMG_URL = 'https://imgur.la/images/2026/11/14/abcd1234.jpg';
+
+  it('非 imgur.la 图链 → 400（白名单防开放代理）', async () => {
+    const res = await worker.fetch(new Request('https://t.local/img?u=' + encodeURIComponent('https://evil.com/x.jpg')), {}, {});
+    expect(res.status).toBe(400);
+  });
+
+  it('缺 u 参数 → 400', async () => {
+    const res = await worker.fetch(new Request('https://t.local/img'), {}, {});
+    expect(res.status).toBe(400);
+  });
+
+  it('转发图片：200 + Content-Type 透传 + immutable 长缓存 + 剥掉 Set-Cookie', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), {
+      status: 200,
+      headers: { 'Content-Type': 'image/jpeg', 'set-cookie': 'server_session_x=y; Path=/' },
+    })));
+    const res = await worker.fetch(new Request('https://t.local/img?u=' + encodeURIComponent(IMG_URL)), {}, {});
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('image/jpeg');
+    expect(res.headers.get('Cache-Control')).toContain('immutable');
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('上游失败 → 502 文本', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('源站挂了'); }));
+    const res = await worker.fetch(new Request('https://t.local/img?u=' + encodeURIComponent(IMG_URL)), {}, {});
+    expect(res.status).toBe(502);
+  });
+
+  it('edge 缓存命中时不再回源', async () => {
+    const mock = vi.fn(async () => new Response(new Uint8Array([9]), { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
+    vi.stubGlobal('fetch', mock);
+    const store = new Map();
+    vi.stubGlobal('caches', {
+      default: {
+        match: async req => store.get(req.url),
+        put: async (req, res) => store.set(req.url, res),
+      },
+    });
+    const req = () => new Request('https://t.local/img?u=' + encodeURIComponent(IMG_URL));
+    await worker.fetch(req(), {}, {});
+    const res2 = await worker.fetch(req(), {}, {});
+    expect(res2.status).toBe(200);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('清单图链重写为代理 URL', () => {
+  it('characters 里的 thumb/full 变成 <origin>/img?u= 形式，viewer 保持原样', async () => {
+    stubTwoPages();
+    const res = await worker.fetch(new Request('https://t.local/gallery'), {}, {});
+    const body = await res.json();
+    const img = body.characters.flatMap(c => c.images)[0];
+    expect(img.thumb).toMatch(/^https:\/\/t\.local\/img\?u=/);
+    expect(img.full).toMatch(/^https:\/\/t\.local\/img\?u=/);
+    expect(decodeURIComponent(new URL(img.full).searchParams.get('u'))).toMatch(/^https:\/\/imgur\.la\/images\//);
+    expect(img.viewer).toMatch(/^https:\/\/imgur\.la\/image\//);
+  });
+});

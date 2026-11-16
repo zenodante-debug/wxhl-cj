@@ -32,8 +32,26 @@ for (const c of chars) {
   const ok =
     typeof c.name === 'string' &&
     Array.isArray(c.images) &&
-    c.images.every(i => i.id && i.thumb?.startsWith('https://imgur.la/images/') && i.full?.startsWith('https://imgur.la/images/') && i.viewer === 'https://imgur.la/image/' + i.id);
-  check(`角色「${c.name}」${c.images?.length ?? 0} 张，字段齐全`, ok);
+    c.images.every(
+      i =>
+        i.id &&
+        i.thumb?.startsWith(BASE + '/img?u=') &&
+        i.full?.startsWith(BASE + '/img?u=') &&
+        decodeURIComponent(new URL(i.full).searchParams.get('u')).startsWith('https://imgur.la/images/') &&
+        i.viewer === 'https://imgur.la/image/' + i.id,
+    );
+  check(`角色「${c.name}」${c.images?.length ?? 0} 张，字段齐全（图链走 /img 代理）`, ok);
+}
+
+// /img 代理实测：第一张缩略图应回 200 + image/* + immutable 长缓存 + 无 Set-Cookie
+const first = chars.flatMap(c => c.images ?? [])[0];
+if (first) {
+  console.log(`\n=== GET 图片代理（${first.id}） ===`);
+  const imgRes = await fetch(first.thumb);
+  check('HTTP 200', imgRes.status === 200, `got ${imgRes.status}`);
+  check('Content-Type 是图片', (imgRes.headers.get('content-type') ?? '').startsWith('image/'));
+  check('immutable 长缓存', (imgRes.headers.get('cache-control') ?? '').includes('immutable'));
+  check('无 Set-Cookie（缓存不被会话破坏）', imgRes.headers.get('set-cookie') === null);
 }
 
 console.log(`\n结果: ${pass} 过 / ${fail} 挂（角色数 ${chars.length} / 图片数 ${imgCount}）`);

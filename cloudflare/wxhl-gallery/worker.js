@@ -163,6 +163,73 @@ export function buildManifest(images) {
 
 const CORS = { 'Access-Control-Allow-Origin': '*' };
 
+// ================================================================
+// 图片代理 /img?u=<imgur.la 图链>
+// 为什么需要它：imgur.la 图片响应每次带旋转的 Set-Cookie（Chevereto 会话），
+// 浏览器/WebView 因此拒绝长期缓存，表现为「每次都重新下载」。
+// 代理剥掉 Set-Cookie、回 immutable 一年长缓存 + Cloudflare edge 缓存：
+// URL 不变 = 永不重下；新图 = 新 URL = 自然下载。
+// ================================================================
+
+const IMG_HOST = 'imgur.la';
+const IMG_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+function proxyImageUrl(origin, url) {
+  return origin + '/img?u=' + encodeURIComponent(url);
+}
+
+/** 清单里的图链重写为本 Worker 代理 URL（viewer 保持 imgur.la 原样） */
+function rewriteManifest(manifest, origin) {
+  for (const c of manifest.characters) {
+    for (const img of c.images) {
+      img.thumb = proxyImageUrl(origin, img.thumb);
+      img.full = proxyImageUrl(origin, img.full);
+    }
+  }
+  return manifest;
+}
+
+async function handleImageProxy(request, cache, ctx) {
+  const u = new URL(request.url).searchParams.get('u');
+  if (!u) return new Response('缺 u 参数', { status: 400, headers: CORS });
+  let target;
+  try {
+    target = new URL(u);
+  } catch {
+    return new Response('u 不是合法 URL', { status: 400, headers: CORS });
+  }
+  // 白名单：只代理 imgur.la 图链，防被当开放代理滥用
+  if (target.protocol !== 'https:' || target.hostname !== IMG_HOST) {
+    return new Response('只代理 imgur.la 图链', { status: 400, headers: CORS });
+  }
+  if (cache) {
+    const hit = await cache.match(request);
+    if (hit) return hit;
+  }
+  try {
+    const upstream = await fetch(u);
+    if (!upstream.ok) {
+      return new Response('源站返回 HTTP ' + upstream.status, { status: 502, headers: CORS });
+    }
+    const res = new Response(upstream.body, {
+      status: 200,
+      headers: {
+        ...CORS,
+        'Content-Type': upstream.headers.get('Content-Type') ?? 'image/jpeg',
+        'Cache-Control': IMG_CACHE_CONTROL,
+      },
+    });
+    if (cache) {
+      const put = cache.put(request, res.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(put);
+      else await put;
+    }
+    return res;
+  } catch (e) {
+    return new Response(String(e?.message ?? e), { status: 502, headers: CORS });
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -172,17 +239,20 @@ export default {
         headers: { ...CORS, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': '*' },
       });
     }
+    // Node 测试环境没有 caches 全局：守卫跳过缓存，功能照常
+    const cache = typeof caches !== 'undefined' ? caches.default : null;
+    if (url.pathname === '/img') {
+      return handleImageProxy(request, cache, ctx);
+    }
     if (url.pathname !== '/gallery') {
       return new Response('not found', { status: 404, headers: CORS });
     }
-    // Node 测试环境没有 caches 全局：守卫跳过缓存，功能照常
-    const cache = typeof caches !== 'undefined' ? caches.default : null;
     try {
       if (cache) {
         const hit = await cache.match(request);
         if (hit) return hit;
       }
-      const manifest = buildManifest(await scrapeAlbum());
+      const manifest = rewriteManifest(buildManifest(await scrapeAlbum()), url.origin);
       const res = new Response(JSON.stringify(manifest), {
         status: 200,
         headers: {
