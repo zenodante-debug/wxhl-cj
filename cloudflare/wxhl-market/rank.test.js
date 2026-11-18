@@ -299,6 +299,6 @@ describe('市场不受影响', () => {
     expect((await worker.fetch(get('/rank/nope'), e)).status).toBe(404);
     expect((await worker.fetch(get('/nope'), e)).status).toBe(404);
     const market = await (await worker.fetch(get('/market/listings'), e)).json();
-    expect(market).toEqual({ listings: [] });
+    expect(market).toEqual({ listings: [], hasMore: false }); // 分页版响应带 hasMore（91650c3 起）
   });
 });

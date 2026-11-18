@@ -1008,3 +1008,123 @@ describe('订单段 v4b：店铺名 / 弃单 / 赔偿', () => {
     expect(hall.orders[0].id).toBe(id);
   });
 });
+
+// ================================================================
+// 市场封禁 + 福利限购（2026-11-18）
+// 封禁按契约者姓名（服务端不存买家 client id，且 client 是可重置的
+// localStorage 随机串，按 id 封不可行）；改名可绕，结构性兜底靠限购。
+// 限购只拦 0 元福利单：按「本单成交记录（sales.id 前缀 = 挂单id-）+ 买家名」
+// 累计，每买家限 WELFARE_PER_BUYER_CAP=10 件。
+// ================================================================
+describe('市场封禁（/market/admin/*）', () => {
+  const menv = () => ({ MARKET_DB: makeFakeD1(), WELFARE_KEY: 'secret' });
+  const 福利 = {
+    client: 'welfare-657868', seller: '无由回廊', tier: '超脱', kind: 'goods',
+    item: { 名称: '孤王残响', 品质: '银色', 阶位: '超脱', 数量: 999, 描述: '福利卡' },
+    qty: 999, price: 0, opsKey: 'secret',
+  };
+
+  it('无密钥 / 错密钥 / 未配置密钥 → 一律 403', async () => {
+    const e = menv();
+    expect((await worker.fetch(post('/market/admin/ban', { name: '程凡' }), e)).status).toBe(403);
+    expect((await worker.fetch(post('/market/admin/ban', { key: 'wrong', name: '程凡' }), e)).status).toBe(403);
+    const noKey = { MARKET_DB: makeFakeD1() }; // 未配置 WELFARE_KEY → 也不能放行
+    expect((await worker.fetch(post('/market/admin/ban', { key: 'secret', name: '程凡' }), noKey)).status).toBe(403);
+  });
+
+  it('ban 后购买任何单都 403（封禁检查先于 404），别人不受影响', async () => {
+    const e = menv();
+    await worker.fetch(post('/market/admin/ban', { key: 'secret', name: '程凡', note: '扫福利' }), e);
+    expect((await worker.fetch(post('/market/buy', { id: '不存在的单', buyer: '程凡', client: 'c9' }), e)).status).toBe(403);
+    await worker.fetch(post('/market/list', 披风), e);
+    const ls = await (await worker.fetch(get('/market/listings'), e)).json();
+    const res = await worker.fetch(post('/market/buy', { id: ls.listings[0].id, buyer: '程凡', client: 'c9' }), e);
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain('封禁');
+    expect((await worker.fetch(post('/market/buy', { id: ls.listings[0].id, buyer: '路人', client: 'c10' }), e)).status).toBe(200);
+  });
+
+  it('ban 后上架 403', async () => {
+    const e = menv();
+    await worker.fetch(post('/market/admin/ban', { key: 'secret', name: '程凡' }), e);
+    const res = await worker.fetch(post('/market/list', { ...披风, seller: '程凡' }), e);
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain('封禁');
+  });
+
+  it('unban 恢复购买；bans 列表带备注', async () => {
+    const e = menv();
+    await worker.fetch(post('/market/admin/ban', { key: 'secret', name: '程凡', note: '扫福利980' }), e);
+    const list = await (await worker.fetch(post('/market/admin/bans', { key: 'secret' }), e)).json();
+    expect(list.bans.map(b => b.name)).toContain('程凡');
+    expect(list.bans[0].note).toBe('扫福利980');
+    const un = await (await worker.fetch(post('/market/admin/unban', { key: 'secret', name: '程凡' }), e)).json();
+    expect(un.deleted).toBe(1);
+    const list2 = await (await worker.fetch(post('/market/admin/bans', { key: 'secret' }), e)).json();
+    expect(list2.bans.length).toBe(0);
+    await worker.fetch(post('/market/list', 披风), e);
+    const ls = await (await worker.fetch(get('/market/listings'), e)).json();
+    expect((await worker.fetch(post('/market/buy', { id: ls.listings[0].id, buyer: '程凡', client: 'c9' }), e)).status).toBe(200);
+  });
+
+  it('下架/领取不拦（取回自己的东西，封了无意义）', async () => {
+    const e = menv();
+    const res = await worker.fetch(post('/market/list', { ...披风, seller: '程凡', client: 'c-cheng' }), e);
+    const { id } = await res.json();
+    await worker.fetch(post('/market/admin/ban', { key: 'secret', name: '程凡' }), e);
+    expect((await worker.fetch(post('/market/cancel', { id, client: 'c-cheng' }), e)).status).toBe(200);
+  });
+});
+
+describe('福利限购（0 元单每人累计限 10 件）', () => {
+  const menv = () => ({ MARKET_DB: makeFakeD1(), WELFARE_KEY: 'secret' });
+  const 福利 = {
+    client: 'welfare-657868', seller: '无由回廊', tier: '超脱', kind: 'goods',
+    item: { 名称: '孤王残响', 品质: '银色', 阶位: '超脱', 数量: 999, 描述: '福利卡' },
+    qty: 999, price: 0, opsKey: 'secret',
+  };
+
+  it('拆单累计 4+6 通过，第 11 件被拒且不成交、不扣库存', async () => {
+    const e = menv();
+    const { id } = await (await worker.fetch(post('/market/list', 福利), e)).json();
+    expect((await worker.fetch(post('/market/buy', { id, buyer: '甲', client: 'c1', qty: 4 }), e)).status).toBe(200);
+    expect((await worker.fetch(post('/market/buy', { id, buyer: '甲', client: 'c1', qty: 6 }), e)).status).toBe(200);
+    const blocked = await worker.fetch(post('/market/buy', { id, buyer: '甲', client: 'c1', qty: 1 }), e);
+    expect(blocked.status).toBe(403);
+    expect(await blocked.text()).toContain('限领 10');
+    const ls = await (await worker.fetch(get('/market/listings'), e)).json();
+    expect(ls.listings.find(l => l.id === id).qty).toBe(989); // 只成交了 10 件
+  });
+
+  it('单笔超过上限直接拒；正好 10 件放行', async () => {
+    const e = menv();
+    const { id } = await (await worker.fetch(post('/market/list', 福利), e)).json();
+    expect((await worker.fetch(post('/market/buy', { id, buyer: '乙', client: 'c2', qty: 11 }), e)).status).toBe(403);
+    expect((await worker.fetch(post('/market/buy', { id, buyer: '乙', client: 'c2', qty: 10 }), e)).status).toBe(200);
+  });
+
+  it('不传 qty（买光）也受限购夹住', async () => {
+    const e = menv();
+    const { id } = await (await worker.fetch(post('/market/list', 福利), e)).json();
+    expect((await worker.fetch(post('/market/buy', { id, buyer: '丙', client: 'c3' }), e)).status).toBe(403);
+  });
+
+  it('正常价挂单不受限购影响', async () => {
+    const e = menv();
+    const 药水 = {
+      client: 'c9', seller: '药商', tier: '一阶', kind: 'goods',
+      item: { 名称: '治疗药剂', 品质: '白色', 阶位: '一阶', 数量: 50 },
+      qty: 50, price: 15,
+    };
+    const { id } = await (await worker.fetch(post('/market/list', 药水), e)).json();
+    expect((await worker.fetch(post('/market/buy', { id, buyer: '丙', client: 'c3', qty: 30 }), e)).status).toBe(200);
+  });
+
+  it('限购按单独立累计：另一张福利单重新计', async () => {
+    const e = menv();
+    const { id: id1 } = await (await worker.fetch(post('/market/list', 福利), e)).json();
+    const { id: id2 } = await (await worker.fetch(post('/market/list', { ...福利, item: { ...福利.item, 名称: '另一张福利' } }), e)).json();
+    expect((await worker.fetch(post('/market/buy', { id: id1, buyer: '丁', client: 'c4', qty: 10 }), e)).status).toBe(200);
+    expect((await worker.fetch(post('/market/buy', { id: id2, buyer: '丁', client: 'c4', qty: 10 }), e)).status).toBe(200);
+  });
+});

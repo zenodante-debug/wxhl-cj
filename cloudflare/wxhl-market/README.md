@@ -96,6 +96,11 @@ wrangler secret put RANK_ADMIN_KEY
 | POST `/market/collect` | 领取全部货款 |
 | GET `/market/mine?client=` | 我的货款 + 我的在售挂单 |
 | GET `/market/sales?client=` | **我的出售记录**（最近 100 条，含买家名） |
+| POST `/market/admin/ban` | 封禁 `{ key, name, note? }`（key = 福利密钥 WELFARE_KEY）。按**契约者姓名**封（服务端不存买家 client id 且其可重置）；被封者购买/上架一律 403，下架/领取不拦 |
+| POST `/market/admin/unban` | 解封 `{ key, name }` |
+| POST `/market/admin/bans` | 封禁名单 `{ key }` → `{ bans: [{ name, note, created }] }` |
+
+**福利限购**（2026-11-18 起）：**0 UP 挂单**每个买家按该单成交记录累计限领 **10 件**，超限 403。只拦 0 元单，正常挂单不受影响。
 
 不下发 `client` 字段（避免房主标识泄露）。
 

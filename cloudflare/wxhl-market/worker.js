@@ -128,6 +128,19 @@ function parseCategory(item) {
 // ———— 价格校验: → { ok, min, max, reason } ————
 // opsKey 是「运营通道」：与 Worker 的 WELFARE_KEY 环境变量一致时，允许 0 UP 赠品挂单
 // （发福利用）。玩家端拿不到这个密钥，价格下限对他们依旧严格。
+
+// 福利限购：0 UP 挂单每个买家**累计**限领件数（按该单成交记录汇总，防黄牛扫货）。
+// 只拦 0 元单，正常挂单完全不受影响。
+const WELFARE_PER_BUYER_CAP = 10;
+
+// 封禁：按契约者姓名（排行榜同一套信义模型）。服务端不存买家 client id，
+// 且 client 是可重置的 localStorage 随机串，按 id 封不可行；改名可绕，届时再封，
+// 结构性兜底靠上面的福利限购。命中即拒买/拒挂，下架/领取不拦（取回自己的东西无意义）。
+async function bannedRow(db, name) {
+  const n = String(name ?? '').slice(0, 24).trim();
+  if (!n) return null;
+  return db.prepare(`SELECT name, note FROM bans WHERE name = ?`).bind(n).first();
+}
 export function checkPrice(kind, item, sellerTier, price, opsKey, welfareKey) {
   const fail = (reason, min = 0, max = 0) => ({ ok: false, min, max, reason });
   if (!Number.isFinite(Number(price)) || Number(price) < 0 || Number(price) > 10000000000)
@@ -314,6 +327,14 @@ async function ensureSchema(env) {
        )`,
     ),
     env.MARKET_DB.prepare(`CREATE INDEX IF NOT EXISTS idx_sales_client ON sales (client, created DESC)`),
+    // 封禁名单（契约者姓名主键；由 /market/admin/* 维护，MARKET_ADMIN_KEY 门禁）
+    env.MARKET_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS bans (
+         name TEXT PRIMARY KEY,
+         note TEXT,
+         created INTEGER NOT NULL
+       )`,
+    ),
   ]);
   // 迁移：给**已存在的旧表**补新列（CREATE TABLE IF NOT EXISTS 不会改老表结构）。
   // 列已存在时 ALTER 会报错，属预期，吞掉即可。
@@ -1138,6 +1159,44 @@ export default {
       return new Response('数据库初始化失败: ' + String(e && e.message ? e.message : e), { status: 500, headers: cors });
     }
 
+    // ———— 市场管理端点（封禁名单）：复用福利密钥 WELFARE_KEY 门禁，不对一律 403 ————
+    // 照 /rank/admin/* 的模式：**没配密钥也一律拒**，不因环境变量缺失而放行。
+    // 用户拍板（2026-11-18）：不另设 MARKET_ADMIN_KEY，运营通道就这一把钥匙。
+    if (url.pathname.startsWith('/market/admin/')) {
+      let b;
+      try {
+        b = await request.json();
+      } catch {
+        return new Response('bad request', { status: 400, headers: cors });
+      }
+      if (!env.WELFARE_KEY || b.key !== env.WELFARE_KEY) {
+        return new Response('forbidden', { status: 403, headers: cors });
+      }
+      // POST /market/admin/ban  { key, name, note? }  →  { ok, banned }
+      if (url.pathname === '/market/admin/ban') {
+        const name = String(b.name ?? '').trim().slice(0, 24);
+        if (!name) return new Response('name 不能为空', { status: 400, headers: cors });
+        await withRetry(() =>
+          env.MARKET_DB.prepare(`INSERT OR REPLACE INTO bans (name, note, created) VALUES (?, ?, ?)`)
+            .bind(name, String(b.note ?? '').slice(0, 100), Date.now())
+            .run(),
+        );
+        return json({ ok: true, banned: name }, cors);
+      }
+      // POST /market/admin/unban  { key, name }  →  { ok, deleted }
+      if (url.pathname === '/market/admin/unban') {
+        const name = String(b.name ?? '').trim().slice(0, 24);
+        const r = await env.MARKET_DB.prepare(`DELETE FROM bans WHERE name = ?`).bind(name).run();
+        return json({ ok: true, deleted: changesOf(r) }, cors);
+      }
+      // POST /market/admin/bans  { key }  →  { bans: [{ name, note, created }] }
+      if (url.pathname === '/market/admin/bans') {
+        const rows = await env.MARKET_DB.prepare(`SELECT name, note, created FROM bans ORDER BY created DESC LIMIT 500`).all();
+        return json({ bans: rows.results ?? [] }, { ...cors, 'Cache-Control': 'no-store' });
+      }
+      return new Response('not found', { status: 404, headers: cors });
+    }
+
     // ———— 自由市场: 玩家把背包物品挂上全服市场, 其他玩家用 UP 购买 ————
     // 挂单 id 用「毫秒时间戳-随机数」生成，字典序即时间序（老数据沿用同一格式）；
     // 列表查询走 SQL ORDER BY created DESC LIMIT，不再遍历全库 key。
@@ -1146,6 +1205,9 @@ export default {
     if (url.pathname === '/market/list' && request.method === 'POST') {
       try {
         const b = await request.json();
+        if (await bannedRow(env.MARKET_DB, b?.seller)) {
+          return new Response('你已被自由市场封禁，无法上架', { status: 403, headers: cors });
+        }
         const cols = {};
         const reason = validateListing(b, cols, b.opsKey, env.WELFARE_KEY);
         if (reason) return new Response(reason, { status: 400, headers: cors });
@@ -1222,8 +1284,12 @@ export default {
     if (url.pathname === '/market/buy' && request.method === 'POST') {
       try {
         const { id, buyer, client, qty } = await request.json();
+        // 封禁检查在查挂单**之前**：被封者买任何单（含不存在的）都先吃 403
+        if (await bannedRow(env.MARKET_DB, buyer)) {
+          return new Response('你已被自由市场封禁，无法购买', { status: 403, headers: cors });
+        }
         const lid = String(id ?? '');
-        const row = await env.MARKET_DB.prepare(`SELECT client, qty FROM listings WHERE id = ?`).bind(lid).first();
+        const row = await env.MARKET_DB.prepare(`SELECT client, qty, price FROM listings WHERE id = ?`).bind(lid).first();
         if (!row) return new Response('not found', { status: 404, headers: cors });
         if (client && String(client).slice(0, 64) === row.client) {
           return new Response('own listing', { status: 403, headers: cors });
@@ -1234,6 +1300,17 @@ export default {
         if (!Number.isInteger(want) || want < 1) {
           return new Response('购买数量须为 1 以上的整数', { status: 400, headers: cors });
         }
+        // 福利限购：0 元单按「本单 id 前缀 + 买家名」累计成交，超过上限即拒（防黄牛扫货）
+        const buyerName = String(buyer ?? '匿名').slice(0, 24);
+        if (Number(row.price) === 0) {
+          const got = await env.MARKET_DB.prepare(
+            `SELECT SUM(qty) AS total FROM sales WHERE id LIKE ? AND buyer = ?`,
+          ).bind(`${lid}-%`, buyerName).first();
+          const already = Number(got?.total ?? 0);
+          if (already + want > WELFARE_PER_BUYER_CAP) {
+            return new Response(`福利挂单每人限领 ${WELFARE_PER_BUYER_CAP} 件（你已领 ${already} 件）`, { status: 403, headers: cors });
+          }
+        }
         const now = Date.now();
         // 每笔成交一个**唯一** id：同一挂单多次成交不能互相覆盖（旧代码用挂单 id 作主键会顶掉）
         const saleId = `${lid}-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1243,7 +1320,7 @@ export default {
             env.MARKET_DB.prepare(
               `INSERT OR REPLACE INTO sales (id, client, buyer, item_json, qty, price, created)
                SELECT ?, client, ?, item_json, ?, price, ? FROM listings WHERE id = ? AND qty >= ?`,
-            ).bind(saleId, String(buyer ?? '匿名').slice(0, 24), want, now, lid, want),
+            ).bind(saleId, buyerName, want, now, lid, want),
             // 2) 条件记账货款（单价 × 买走数量）。SELECT 形式下 WHERE 用来消解 ON 的歧义
             env.MARKET_DB.prepare(
               `INSERT INTO earnings (client, amount)

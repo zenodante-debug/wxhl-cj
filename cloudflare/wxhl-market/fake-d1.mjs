@@ -92,6 +92,8 @@ export function makeFakeD1() {
   const shops = new Map();
   /** 出售记录。主键是**每笔成交各自的 id**（不是挂单 id），同一挂单多次成交互不覆盖 */
   const sales = new Map();
+  /** 封禁名单。主键是契约者姓名 */
+  const bans = new Map();
   /** 工坊订单。主键是订单 id；状态是行上的字段（长流程，不是「有行/无行」） */
   const orders = new Map();
 
@@ -173,6 +175,13 @@ export function makeFakeD1() {
       orders.delete(id);
       return ok(1);
     }
+    // DELETE FROM bans WHERE name = ?（unban）
+    if (/^DELETE FROM bans/i.test(sql)) {
+      const name = args[0];
+      if (!bans.has(name)) return ok(0);
+      bans.delete(name);
+      return ok(1);
+    }
     // DELETE FROM earnings WHERE client = ? AND amount = ?
     // 整句锚定（原来是落到这里的兜底分支）：兜底会把任何**没认出来的 DELETE** 静默当成
     // 「记账没命中」返回 0 行 —— 那正是文件头警告的假绿形态。订单段下一步会加
@@ -222,7 +231,22 @@ export function makeFakeD1() {
       throw new Error(`fakeD1 不认识这个 orders 查询: 「${sql.slice(0, 60)}…」`);
     }
     if (/FROM sales/i.test(sql)) {
+      // 福利限购汇总：`id LIKE '{挂单id}-%' AND buyer = ?` 求 SUM(qty)。
+      // 整句锚定：LIKE 不在 evalSimpleWhere 的支持集里，拆着认会静默错位。
+      const line = oneLine(sql);
+      if (/^SELECT SUM\(qty\) AS total FROM sales WHERE id LIKE \? AND buyer = \?$/i.test(line)) {
+        const [prefix, buyer] = args;
+        const pre = String(prefix).replace(/%$/, '');
+        const total = [...sales.values()]
+          .filter(r => r.id.startsWith(pre) && r.buyer === buyer)
+          .reduce((s, r) => s + Number(r.qty), 0);
+        // 真 D1：SUM 无命中行时回 null（第一行的 total 列为 null）
+        return { results: [{ total: total || null }] };
+      }
       return { results: page([...sales.values()], sql, args, (a, b) => b.created - a.created).map(r => ({ ...r })) };
+    }
+    if (/FROM bans/i.test(sql)) {
+      return { results: page([...bans.values()], sql, args, (a, b) => b.created - a.created).map(r => ({ ...r })) };
     }
     if (/FROM shop_scores/i.test(sql)) {
       const whereStr = whereOf(sql);
@@ -315,6 +339,11 @@ export function makeFakeD1() {
             const [name, delta, updated] = st._a;
             const cur = shops.get(name);
             shops.set(name, { name, score: (cur?.score ?? 0) + Number(delta), updated: Number(updated) });
+            return ok(1);
+          }
+          if (/^INSERT OR REPLACE INTO bans/i.test(sql)) {
+            const [name, note, created] = st._a;
+            bans.set(name, { name, note, created: Number(created) });
             return ok(1);
           }
           if (/^INSERT INTO listings/i.test(sql)) {
