@@ -255,12 +255,13 @@ export function mountStatusbar(
     const entity = _.get(stat_data, basePath);
     if (!entity) return false;
 
-    /* 变更判定用的前后快照：本函数会在内存里改写大量衍生值（属性修正值 / 衍生属性 /
+    /* 变更判定用的前后快照：本函数会在内存里改写大量衍生值（属性修正值 / 属性.加成 / 衍生属性 /
        生命状态），但原先只有「升级」路径会置 changed —— 而调用点（init 与
        VARIABLE_UPDATE_ENDED 监听）是**门控写回**的，于是这些改写被整批丢弃，
        首次载入时表现为 HP 0/0，直到玩家编辑任意字段走无条件写回才落库。 */
     const 衍生快照 = JSON.stringify([
       _.get(entity, '属性.属性修正值'),
+      _.get(entity, '属性.加成'),
       _.get(entity, '衍生属性'),
       _.get(entity, '状态.生命状态'),
     ]);
@@ -459,9 +460,12 @@ export function mountStatusbar(
         _.set(entity, '属性.基础.' + attr, base);
       }
       const customBonus = Number(_.get(entity, '属性.自定义加成.' + attr, 0)) || 0;
-      const finalBonus = eqBonus[attr] + jobBonus[attr] + tbVal[attr] + bloodVal[attr] + customBonus;
-      _.set(entity, '属性.加成.' + attr, finalBonus);
-      _.set(entity, '属性.实际.' + attr, base + finalBonus);
+      // 「属性.加成」只放装备/职业/天赋/血统，**不含自定义** —— 与权威 schema 的
+      // 「实际 = 基础 + 加成 + 自定义加成」及 workshop 导出的重算口径一致；
+      // 自定义显式加进「实际」。这样三段显示不重复，且 schema/构筑重算时自定义不会被算两遍。
+      const 结构化加成 = eqBonus[attr] + jobBonus[attr] + tbVal[attr] + bloodVal[attr];
+      _.set(entity, '属性.加成.' + attr, 结构化加成);
+      _.set(entity, '属性.实际.' + attr, base + 结构化加成 + customBonus);
     });
 
     const aCon = Number(_.get(entity, '属性.实际.CON', 5)) || 5;
@@ -551,6 +555,7 @@ export function mountStatusbar(
     if (
       JSON.stringify([
         _.get(entity, '属性.属性修正值'),
+        _.get(entity, '属性.加成'),
         _.get(entity, '衍生属性'),
         _.get(entity, '状态.生命状态'),
       ]) !== 衍生快照
