@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyBuildOverrides,
-  ERAS,
   FEATURE_TAGS,
   GENRES,
   rollBuild,
@@ -15,9 +14,9 @@ function makeBuild(over: Partial<BuildRoll> = {}): BuildRoll {
   return {
     副本类型: '血腥',
     副本类型骰: 3,
-    媒介来源: '动漫作品',
-    题材大类: '奇幻/神话',
-    时代背景: '现代/当代',
+    媒介来源: '漫画',
+    题材大类: '奇幻',
+    来源地域: '日本',
     核心特色标签: FEATURE_TAGS[0],
     核心特色标签骰: 1,
     队友标签: FEATURE_TAGS[0],
@@ -36,9 +35,9 @@ function makeBuild(over: Partial<BuildRoll> = {}): BuildRoll {
 function makeRecords(): RollRecord[] {
   return [
     { 标签: '副本类型', 表达式: '1d4', 骰值: 3, 映射: '血腥' },
-    { 标签: '媒介来源', 表达式: '1d6', 骰值: 2, 映射: '动漫作品' },
-    { 标签: '题材大类', 表达式: '1d6', 骰值: 1, 映射: '奇幻/神话' },
-    { 标签: '时代背景', 表达式: '1d6', 骰值: 4, 映射: '现代/当代' },
+    { 标签: '媒介来源', 表达式: '1d21', 骰值: 7, 映射: '漫画' },
+    { 标签: '题材大类', 表达式: '1d13', 骰值: 2, 映射: '奇幻' },
+    { 标签: '来源地域', 表达式: '1d12', 骰值: 4, 映射: '日本' },
     { 标签: '核心特色标签', 表达式: '1d50', 骰值: 1, 映射: FEATURE_TAGS[0] },
     { 标签: '副模块', 表达式: '1d50', 骰值: 1, 映射: SUB_MODULES[0] },
     { 标签: 'IP热度', 表达式: '1d40', 骰值: 3, 映射: '较冷门' },
@@ -50,13 +49,13 @@ describe('applyBuildOverrides', () => {
   it('覆盖四个属性：build 字段更新，对应记录标记「自选」且骰值为表内序号', () => {
     const { build, records } = applyBuildOverrides(makeBuild(), makeRecords(), {
       题材大类: GENRES[2],
-      时代背景: ERAS[0],
+      来源地域: '全球共同·无特定地域',
       核心特色标签: FEATURE_TAGS[9],
       副模块: SUB_MODULES[20],
     });
 
     expect(build.题材大类).toBe(GENRES[2]);
-    expect(build.时代背景).toBe(ERAS[0]);
+    expect(build.来源地域).toBe('全球共同·无特定地域');
     expect(build.核心特色标签).toBe(FEATURE_TAGS[9]);
     expect(build.核心特色标签骰).toBe(10);
     expect(build.副模块).toBe(SUB_MODULES[20]);
@@ -64,7 +63,7 @@ describe('applyBuildOverrides', () => {
 
     for (const [标签, 骰值, 映射] of [
       ['题材大类', 3, GENRES[2]],
-      ['时代背景', 1, ERAS[0]],
+      ['来源地域', 12, '全球共同·无特定地域'],
       ['核心特色标签', 10, FEATURE_TAGS[9]],
       ['副模块', 21, SUB_MODULES[20]],
     ] as const) {
@@ -83,9 +82,9 @@ describe('applyBuildOverrides', () => {
   it('未覆盖的项保持掷骰结果', () => {
     const { build, records } = applyBuildOverrides(makeBuild(), makeRecords(), { 副模块: SUB_MODULES[7] });
     expect(build.副模块).toBe(SUB_MODULES[7]);
-    expect(build.题材大类).toBe('奇幻/神话');
+    expect(build.题材大类).toBe('奇幻');
     expect(build.核心特色标签骰).toBe(1);
-    expect(records.find(r => r.标签 === '题材大类')!.表达式).toBe('1d6');
+    expect(records.find(r => r.标签 === '题材大类')!.表达式).toBe('1d13');
   });
 
   it('自选日常标签（41~50）触发日常调和规则：强制和平并补覆盖记录', () => {
@@ -147,16 +146,16 @@ describe('applyBuildOverrides', () => {
 
   it('覆盖媒介来源：build 字段更新，记录标记「自选」', () => {
     const { build, records } = applyBuildOverrides(makeBuild(), makeRecords(), {
-      媒介来源: '电子游戏',
+      媒介来源: '单机游戏',
     });
-    expect(build.媒介来源).toBe('电子游戏');
+    expect(build.媒介来源).toBe('单机游戏');
     const rec = records.find(r => r.标签 === '媒介来源');
     expect(rec).toBeDefined();
     expect(rec!.表达式).toBe('自选');
-    expect(rec!.骰值).toBe(3); // MEDIA_SOURCES 中「电子游戏」为第 3 项
-    expect(rec!.映射).toBe('电子游戏');
+    expect(rec!.骰值).toBe(1); // MEDIA_SOURCES 中「单机游戏」为第 1 项
+    expect(rec!.映射).toBe('单机游戏');
     // 其余字段不受影响
-    expect(build.题材大类).toBe('奇幻/神话');
+    expect(build.题材大类).toBe('奇幻');
   });
 
   it('媒介来源非法值抛错', () => {

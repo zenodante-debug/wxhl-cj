@@ -3,6 +3,8 @@
 // 纯函数, 不依赖任何酒馆运行时全局 (只依赖 crypto), 便于单元测试
 // ================================================================
 
+import { TAGGED_MEDIA, TAGGED_REGIONS, TAGGED_THEMES } from './dungeonTaggedData';
+
 /** 一次掷骰的完整记录, 用于 UI 展示与注入 prompt 作为「已锁定骰值表」 */
 export interface RollRecord {
   标签: string;
@@ -30,14 +32,17 @@ export function rollDie(faces: number): number {
   return (v % faces) + 1;
 }
 
-/** 媒介来源 (D6) */
-export const MEDIA_SOURCES = ['实体小说', '影视作品', '电子游戏', '动漫作品', '民俗怪谈', '桌面与规则体系'] as const;
+/** 题材大类 (D13) —— 11.1 起与带标签版同表（uid137 口径） */
+export const GENRES = TAGGED_THEMES;
 
-/** 题材大类 (D6) */
-export const GENRES = ['奇幻/神话', '玄幻/仙侠', '科幻/未来', '历史/演义', '现代/异能', '现实/日常'] as const;
+/** 媒介来源 (D21) —— 11.1 起与带标签版同表（uid137 口径） */
+export const MEDIA_SOURCES = TAGGED_MEDIA;
 
-/** 时代背景 (D6) */
-export const ERAS = ['上古/太古', '古代/中世纪', '近代/工业化', '现代/当代', '近未来/赛博', '遥远未来/星际'] as const;
+/**
+ * 来源地域 (D12) —— 11.1 新增骰。
+ * 原「时代背景」独立骰已废除：时代背景、力量层级、世界细节一律以锁定 IP 原作为准。
+ */
+export const REGIONS = TAGGED_REGIONS;
 
 /** 核心特色标签 (D50), 下标 0 对应骰值 1; 第 41~50 项为日常标签 */
 export const FEATURE_TAGS = [
@@ -163,7 +168,8 @@ export interface BuildRoll {
   副本类型被日常规则覆盖?: boolean;
   媒介来源: string;
   题材大类: string;
-  时代背景: string;
+  /** ⚠️ 11.1 起「时代背景」独立骰废除（时代跟随 IP 原作）；仅旧存档记录保留此字段, 新掷骰不再产生 */
+  时代背景?: string;
   核心特色标签: string;
   核心特色标签骰: number;
   /**
@@ -180,9 +186,9 @@ export interface BuildRoll {
   时间限制天: number | null;
   是新手副本: boolean;
   是日常副本: boolean;
-  /** ===== 以下字段仅带标签版（tagged）与规则开关产生, 旧记录没有 ===== */
-  /** 来源地域（tagged 的 D12 骰） */
+  /** 来源地域（D12，11.1 起两种规则版本都掷）；旧存档记录没有 */
   来源地域?: string;
+  /** ===== 以下字段仅带标签版（tagged）与规则开关产生, 旧记录没有 ===== */
   /** 特色副标签（tagged, 30% 概率触发; 未触发为空串） */
   副标签?: string;
   副标签骰?: number | string;
@@ -270,7 +276,8 @@ export function isNewbieDungeon(副本周期: number, 阶位: string): boolean {
 
 /**
  * 掷出全部「构建骰」。
- * 顺序与规则一致: 副本类型 → 媒介来源 → 题材大类 → 时代背景 → 核心特色标签 → 队友标签 → 副模块 → IP热度 → 时间限制。
+ * 顺序按 11.1 规则: 副本类型 → 题材大类 → 媒介来源 → 来源地域 → 核心特色标签 → 队友标签 → 副模块 → IP热度 → 时间限制。
+ * （原「时代背景」D6 独立骰已废除——时代背景/力量层级/世界细节以锁定 IP 原作为准。）
  * @param 副本周期 stat_data.契约者.赛季信息.当前副本周期
  * @param 阶位 stat_data.契约者.头部.阶位, 与副本周期共同决定是否新手副本
  */
@@ -287,20 +294,20 @@ export function rollBuild(副本周期: number, 阶位: string): { build: BuildR
     records.push({ 标签: '副本类型', 表达式: '1d4', 骰值: 副本类型骰, 映射: 副本类型 });
   }
 
-  // ② 媒介来源 (D6)
-  const 媒介骰 = rollDie(6);
-  const 媒介来源 = MEDIA_SOURCES[媒介骰 - 1];
-  records.push({ 标签: '媒介来源', 表达式: '1d6', 骰值: 媒介骰, 映射: 媒介来源 });
-
-  // ③ 题材大类 (D6)
-  const 题材骰 = rollDie(6);
+  // ② 题材大类 (D13，第 2 骰)
+  const 题材骰 = rollDie(GENRES.length);
   const 题材大类 = GENRES[题材骰 - 1];
-  records.push({ 标签: '题材大类', 表达式: '1d6', 骰值: 题材骰, 映射: 题材大类 });
+  records.push({ 标签: '题材大类', 表达式: '1d' + GENRES.length, 骰值: 题材骰, 映射: 题材大类 });
 
-  // ④ 时代背景 (D6)
-  const 时代骰 = rollDie(6);
-  const 时代背景 = ERAS[时代骰 - 1];
-  records.push({ 标签: '时代背景', 表达式: '1d6', 骰值: 时代骰, 映射: 时代背景 });
+  // ③ 媒介来源 (D21，第 3 骰)
+  const 媒介骰 = rollDie(MEDIA_SOURCES.length);
+  const 媒介来源 = MEDIA_SOURCES[媒介骰 - 1];
+  records.push({ 标签: '媒介来源', 表达式: '1d' + MEDIA_SOURCES.length, 骰值: 媒介骰, 映射: 媒介来源 });
+
+  // ④ 来源地域 (D12，第 4 骰) —— 11.1 新增；原「时代背景」骰已废除
+  const 地域骰 = rollDie(REGIONS.length);
+  const 来源地域 = REGIONS[地域骰 - 1];
+  records.push({ 标签: '来源地域', 表达式: '1d' + REGIONS.length, 骰值: 地域骰, 映射: 来源地域 });
 
   // ⑤ 核心特色标签 (D50) —— 41~50 触发日常副本调和规则
   const 标签骰 = rollDie(50);
@@ -351,7 +358,7 @@ export function rollBuild(副本周期: number, 阶位: string): { build: BuildR
       副本类型被日常规则覆盖: 副本类型被日常规则覆盖 || undefined,
       媒介来源,
       题材大类,
-      时代背景,
+      来源地域,
       核心特色标签,
       核心特色标签骰: 标签骰,
       队友标签,
@@ -376,7 +383,7 @@ export function rollBuild(副本周期: number, 阶位: string): { build: BuildR
 export interface BuildOverrides {
   媒介来源?: string;
   题材大类?: string;
-  时代背景?: string;
+  来源地域?: string;
   核心特色标签?: string;
   队友标签?: string;
   副模块?: string;
@@ -420,10 +427,10 @@ export function applyBuildOverrides(
     build.题材大类 = overrides.题材大类;
     records = markRecordSelfPick(records, '题材大类', 骰, overrides.题材大类);
   }
-  if (overrides.时代背景 !== undefined) {
-    const 骰 = indexInTable(ERAS, overrides.时代背景, '时代背景');
-    build.时代背景 = overrides.时代背景;
-    records = markRecordSelfPick(records, '时代背景', 骰, overrides.时代背景);
+  if (overrides.来源地域 !== undefined) {
+    const 骰 = indexInTable(REGIONS, overrides.来源地域, '来源地域');
+    build.来源地域 = overrides.来源地域;
+    records = markRecordSelfPick(records, '来源地域', 骰, overrides.来源地域);
   }
   if (overrides.副模块 !== undefined) {
     const 骰 = indexInTable(SUB_MODULES, overrides.副模块, '副模块');
@@ -479,7 +486,7 @@ export function applyBuildOverrides(
 // 奖励骰与奖励文本
 // ================================================================
 
-export type Quality = '白色' | '蓝色' | '金色' | '紫色' | '银色';
+export type Quality = '白色' | '绿色' | '蓝色' | '金色' | '紫色' | '银色' | '灰色';
 export type ItemType = '消耗品' | '装备' | '技能卷轴' | '特殊';
 
 /** 区间表: [区间右端点(含), 文字], 必须按右端点升序且覆盖到骰面上限 */
@@ -500,8 +507,8 @@ function pickFromTable<T extends string>(table: RangeTable<T>, d: number): T {
 // 规则各奖励行给定的区间表
 const 品质_支线 = [
   [1, '白色'],
-  [4, '蓝色'],
-  [6, '金色'],
+  [4, '绿色'],
+  [6, '蓝色'],
 ] as RangeTable<Quality>;
 const 类型_支线 = [
   [4, '消耗品'],
@@ -510,9 +517,9 @@ const 类型_支线 = [
 ] as RangeTable<ItemType>;
 const 品质_隐藏 = [
   [3, '蓝色'],
-  [7, '金色'],
-  [9, '紫色'],
-  [10, '银色'],
+  [6, '金色'],
+  [7, '紫色'],
+  [8, '银色'],
 ] as RangeTable<Quality>;
 const 类型_隐藏 = [
   [6, '装备'],
@@ -521,37 +528,37 @@ const 类型_隐藏 = [
 ] as RangeTable<ItemType>;
 const 品质_星1 = [
   [2, '白色'],
-  [5, '蓝色'],
+  [5, '绿色'],
 ] as RangeTable<Quality>;
 const 品质_星2 = [
   [1, '白色'],
-  [4, '蓝色'],
-  [5, '金色'],
+  [4, '绿色'],
+  [5, '蓝色'],
 ] as RangeTable<Quality>;
 const 品质_星3 = [
-  [3, '蓝色'],
-  [5, '金色'],
+  [3, '绿色'],
+  [5, '蓝色'],
 ] as RangeTable<Quality>;
 const 品质_星4 = [
   [3, '蓝色'],
-  [7, '金色'],
-  [8, '紫色'],
+  [5, '金色'],
 ] as RangeTable<Quality>;
 const 类型_星4 = [
   [6, '装备'],
   [9, '技能卷轴'],
 ] as RangeTable<ItemType>;
 const 品质_星5 = [
-  [1, '金色'],
-  [3, '紫色'],
+  [3, '金色'],
+  [5, '紫色'],
 ] as RangeTable<Quality>;
 const 类型_星5 = [
   [5, '装备'],
   [9, '技能卷轴'],
 ] as RangeTable<ItemType>;
 const 品质_星6 = [
-  [3, '紫色'],
-  [5, '银色'],
+  [2, '紫色'],
+  [4, '银色'],
+  [5, '灰色'],
 ] as RangeTable<Quality>;
 const 类型_星6 = [
   [3, '装备'],
@@ -626,13 +633,13 @@ export function rollRewards(): { rewards: RewardSet; records: RollRecord[] } {
     支线.push({ ...数值, rp: 0, ...物品 });
   }
 
-  // 隐藏 ×2: 1d200+300 UP + 1d100+100 EXP + 1d3 RP + 品质 1d10 + 类型 1d10
+  // 隐藏 ×2: 1d200+300 UP + 1d100+100 EXP + 1d3 RP + 品质 1d8 + 类型 1d10
   const 隐藏: RewardRoll[] = [];
   for (let i = 1; i <= 2; i++) {
     const 数值 = rollMain(`隐藏${i}`, 200, 300, 100, 100);
     const rpR = rollDie(3);
     records.push({ 标签: `隐藏${i}·RP`, 表达式: '1d3', 骰值: rpR, 映射: String(rpR) });
-    const 物品 = rollItem(`隐藏${i}`, 品质_隐藏, 10, 类型_隐藏, 10);
+    const 物品 = rollItem(`隐藏${i}`, 品质_隐藏, 8, 类型_隐藏, 10);
     隐藏.push({ ...数值, rp: rpR, ...物品 });
   }
 

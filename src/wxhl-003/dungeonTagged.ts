@@ -9,10 +9,10 @@
 // ================================================================
 import { DUNGEON_GENERATION_RULES } from './data';
 import {
-  ERAS,
   FEATURE_TAGS,
   GENRES,
   MEDIA_SOURCES,
+  REGIONS,
   SUB_MODULES,
   ipHeatOf,
   isNewbieDungeon,
@@ -88,9 +88,9 @@ export function dungeonRuleFields(mode: DungeonRuleMode): DungeonRuleField[] {
   if (mode === 'legacy') {
     return [
       { key: '副本类型', label: '副本类型', sides: 4 },
-      { key: '媒介来源', label: '媒介来源', values: MEDIA_SOURCES, sides: 6 },
-      { key: '题材大类', label: '题材大类', values: GENRES, sides: 6 },
-      { key: '时代背景', label: '时代背景', values: ERAS, sides: 6 },
+      { key: '题材大类', label: '题材大类', values: GENRES, sides: GENRES.length },
+      { key: '媒介来源', label: '媒介来源', values: MEDIA_SOURCES, sides: MEDIA_SOURCES.length },
+      { key: '来源地域', label: '来源地域', values: REGIONS, sides: REGIONS.length },
       { key: '核心特色标签', label: '核心特色标签', values: FEATURE_TAGS, sides: 50 },
       { key: '队友标签', label: '队友标签', values: FEATURE_TAGS, sides: 50 },
       { key: '副模块', label: '副模块', values: SUB_MODULES, sides: 50 },
@@ -219,7 +219,6 @@ export function rollBuildWithRules(
     副本类型: '和平',
     媒介来源: '',
     题材大类: '',
-    时代背景: '',
     来源地域: '',
     核心特色标签: '',
     核心特色标签骰: 0,
@@ -289,7 +288,7 @@ export function rollBuildWithRules(
     // 一律把映射写回 build（含 IP热度）—— 之前漏写 IP热度 会让锁定值段显示「未指定」,
     // 与下方明细表自相矛盾; 时间限制已在上面写了 build.时间限制天, 这里跳过
     if (field.key !== '时间限制') {
-      build[field.key as '副本类型' | '媒介来源' | '题材大类' | '时代背景' | '来源地域' | 'IP热度'] = mapping as any;
+      build[field.key as '副本类型' | '媒介来源' | '题材大类' | '来源地域' | 'IP热度'] = mapping as any;
     }
     setRecord(records, field.label, field.key === '时间限制' ? '1d12+2' : '1d' + field.sides, value, mapping);
   }
@@ -365,7 +364,7 @@ export function applyTaggedOverrides(
 export function composeDungeonRulePrompt(
   prompt: string,
   build: BuildRoll,
-  records: RollRecord[],
+  _records: RollRecord[],
   rawConfig: DungeonRuleConfig | unknown,
 ): string {
   const config = normalizeDungeonRuleConfig(rawConfig);
@@ -412,7 +411,7 @@ export function composeDungeonRulePrompt(
     (config.mode === 'tagged'
       ? '新版取消独立时代骰，时代与力量层级按锁定 IP 原作；副本类型优先于主副标签，标签优先于副模块。标签冲突时副标签降为局部或支线元素。\n本次由 GM 从符合已启用条件的真实 IP 中指定并锁定一个；无真实匹配时明确报错，不得捏造 IP 或擅改锁定骰。标签所列作品是示例，并非唯一候选。\n' +
         (build.主标签编号 === '7-6' ? '特色主标签为 7-6：本次强制和平，不匹配其他契约者（契约者名单只含玩家本人）。\n' : '')
-      : '') +
+      : '时代背景、力量层级与世界细节以锁定 IP 原作为准（独立时代骰已取消）；本次由 GM 从符合骰值条件的真实 IP 中指定并锁定一个，不得捏造 IP 或擅改锁定骰。\n') +
     '动态事件仅在其明确给出副本通关条件、副本任务或原著世界事件时才接管对应字段；玩家手填世界观与队友指定的既有优先级继续适用。契约者动态遭遇不得写入任务与成就字段。数值与奖励读取锁定记录。只返回小手机要求的完整 JSON，面板标签由小手机统一生成。\n\n';
   return priority + prompt;
 }

@@ -40,7 +40,7 @@ import {
   type DungeonRuleFieldKey,
   type TaggedOverrides,
 } from './dungeonTagged';
-import { 基准等级, 生机评估 } from './crTable';
+import { 敌人锚定, 生机评估 } from './crTable';
 import { validateDrops, validateDungeonRewards } from './settlementValidation';
 import {
   DungeonGenResultSchema,
@@ -2558,7 +2558,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
   function readPlayerBrief(): { 副本周期: number; player: PlayerBrief; text: string; 队伍最高等级: number } {
     const 兜底 = {
       副本周期: 1,
-      player: { 姓名: '', 等级: 1, 阶位: '一阶', CR: 3, 晋升试炼: false },
+      player: { 姓名: '', 等级: 1, 阶位: '一阶', CR: 3, 军衔: '列兵', 晋升试炼: false },
       text: '',
       队伍最高等级: 1,
     };
@@ -2838,10 +2838,10 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     try {
       const { player, text: playerText } = readPlayerBrief();
       const wb = await forumStore.getWorldbookContent();
-      // 基准等级 = 玩家等级 + CR 档偏移。**经 crTable.基准等级 算** ——
-      // 与 `mapToVariables` 写进 `当前副本元数据.基准等级` 的是同一个函数、同一组输入,
-      // 所以「存档里写的基准等级」与「敌人实际按哪个基准等级生成」不可能漂移。
-      const prompt = buildEnemyPrompt(entry.build, playerText, wb, 基准等级(player.等级, player.CR), entry.customWorld);
+      // 11.1 敌人锚定 = 保底 max(等级,20×位阶−19) + CR 偏移，逐档封顶。**经 crTable.敌人锚定 算** ——
+      // 与 `mapToVariables` 写进 `当前副本元数据.基准等级`（保底+偏移）是同一组函数、同一组输入,
+      // 所以「存档里写的基准等级」与「敌人实际按哪个锚定生成」不可能漂移。
+      const prompt = buildEnemyPrompt(entry.build, playerText, wb, 敌人锚定(player.等级, player.阶位, player.CR), entry.customWorld);
       const raw = await aiGenerate(cfg, prompt, {
         name: 'enemy_generation',
         // 请求侧用收紧的 schema: 自定义加成 literal 0、装备必须完整七槽, AI 在生成时就受约束

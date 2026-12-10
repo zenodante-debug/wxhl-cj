@@ -95,6 +95,21 @@ describe('rollRewards', () => {
       expect(['装备', '技能卷轴', '特殊']).toContain(rewards.成就[5].itemType);
     }
   });
+
+  it('11.1 品质梯度：支线 白/绿/蓝, 隐藏 蓝/金/紫/银, 世界天花板 紫/银/灰（新品质「绿色」「灰色」都会出）', () => {
+    const 支线集 = new Set<string>();
+    const 隐藏集 = new Set<string>();
+    const 星6集 = new Set<string>();
+    for (let i = 0; i < 3000; i++) {
+      const { rewards } = rollRewards();
+      for (const s of rewards.支线) 支线集.add(s.quality);
+      for (const h of rewards.隐藏) 隐藏集.add(h.quality);
+      星6集.add(rewards.成就[5].quality);
+    }
+    expect([...支线集].sort()).toEqual(['白色', '绿色', '蓝色'].sort());
+    expect([...隐藏集].sort()).toEqual(['紫色', '金色', '蓝色', '银色'].sort());
+    expect([...星6集].sort()).toEqual(['灰色', '紫色', '银色'].sort());
+  });
 });
 
 describe('composeRewardText', () => {

@@ -1745,7 +1745,7 @@
                 <div class="dc-meta">{{ dungeonGenStore.current.result.副本来源 }}</div>
                 <div class="dc-meta">
                   【{{ dungeonGenStore.current.build.副本类型 }}】 · {{ dungeonRuleTimeText(dungeonGenStore.current.build) }} ·
-                  基准等级 Lv.{{ playerLevel }}
+                  等级 Lv.{{ playerLevel }}
                 </div>
                 <div v-if="dungeonGenStore.current.result.初始身份" class="dc-meta">
                   初始身份：{{ dungeonGenStore.current.result.初始身份 }}
@@ -2896,16 +2896,17 @@ const mateGender = ref<'男' | '女' | '不限'>('不限');
 /** 每轮单独选: 是否读取 EJS 动态事件。默认开（用户 2026-09-25 拍板） */
 const eventEnabled = ref(true);
 const customPicks = ref<Record<string, string>>({
-  媒介来源: '',
   题材大类: '',
-  时代背景: '',
+  媒介来源: '',
+  来源地域: '',
   核心特色标签: '',
   队友标签: '',
   副模块: '',
 });
 /**
  * 自选下拉: 字段与取值随规则版本变化。
- * tagged 多了来源地域/副标签, 题材/媒介/标签用新版骰表; legacy 与移植前完全一致。
+ * 11.1 起两模式基础骰一致（题材 D13 / 媒介 D21 / 来源地域 D12，废时代背景骰）;
+ * tagged 额外有副标签与 100 标签表, legacy 用 50 标签表。
  */
 const customOptions = computed(() =>
   dungeonRuleCustomFields(dungeonGenStore.dungeonRuleConfig).map(f => ({
@@ -2918,9 +2919,8 @@ const customOptions = computed(() =>
 /** 掷骰记录标签 → 模块开关字段键（记录标签与字段键同名的居多, 「特色副标签」是唯一例外） */
 const 规则记录标签到字段键: Record<string, DungeonRuleFieldKey> = {
   副本类型: '副本类型',
-  媒介来源: '媒介来源',
   题材大类: '题材大类',
-  时代背景: '时代背景',
+  媒介来源: '媒介来源',
   来源地域: '来源地域',
   核心特色标签: '核心特色标签',
   特色副标签: '副标签',

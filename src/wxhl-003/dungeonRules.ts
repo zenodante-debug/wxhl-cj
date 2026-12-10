@@ -201,10 +201,10 @@ export function mapToVariables(
     副本类型: build.副本类型,
     // 时间限制是已锁定的骰值 (1d12+2), 不从 AI 结果取, 否则 AI 的措辞会让它与骰值不一致
     时间限制: dungeonRuleTimeText(build),
-    // 规则 §四: 以契约者进本时的当前等级为基准 —— 再叠上 CR 档的基准等级偏移（+0/+2/+4/+8/+16/+32）。
-    // 偏移只算一次: 经 `crTable.基准等级`, 与 `store.generateEnemies` 传给 `buildEnemyPrompt` 的
-    // 是**同一个函数**（写进存档的基准等级与敌人实际等级因此不可能漂移）。
-    基准等级: 基准等级(player.等级, player.CR),
+    // 11.1 口径: 保底等级 = max(当前等级, 20×位阶−19), 再叠 CR 档偏移（+0/+2/+4/+8/+12/+20/+35）。
+    // 经 `crTable.基准等级` 算, 与 `store.generateEnemies` 传给 `buildEnemyPrompt` 的 `敌人锚定`
+    // 是**同一组函数、同一组输入**（写进存档的基准等级与敌人实际等级因此不可能漂移）。
+    基准等级: 基准等级(player.等级, player.阶位, player.CR),
   };
 
   // 晋升试炼: 第 3 条支线的奖励**替换**为晋升奖励原文（用户 2026-09-25 拍板「替换掉第 3 条」）。

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DUNGEON_GENERATION_RULES } from '../data';
-import { FEATURE_TAGS, rollBuild } from '../dice';
+import { rollBuild } from '../dice';
 import {
   TAGGED_MEDIA,
   TAGGED_REGIONS,
@@ -29,12 +29,12 @@ const 期待任务提示词 = (text: string) => {
   expect(text).toContain('局部、相对简单且可验证目标');
   expect(text).toContain('摧毁一个食死徒据点');
   expect(text).toContain('固有角色不得成为主线的击杀、护送、求助或最终阻碍对象');
-  expect(text).toContain('25%~40%的主线完成名额');
-  expect(text).toContain('一个固定小队算作同一个完成名额');
-  expect(text).toContain('天下第一武道大会');
-  expect(text).toContain('进入8强算完成');
-  expect(text).toContain('3个金苹果');
-  expect(text).toContain('PVP只是竞争手段');
+  expect(text).toContain('25%~40%主线完成名额');
+  expect(text).toContain('同一固定小队算1个名额');
+  expect(text).toContain('武道大会/赌局/食戟');
+  expect(text).toContain('前4~8强席位');
+  expect(text).toContain('源质秘宝');
+  expect(text).toContain('PVP猎杀与爆【血腥钥匙】是竞争与暴富的核心手段');
   expect(text).toContain('一至五星成就只按探索深度、技巧与叙事影响分级');
   expect(text).toContain('六项成就至少覆盖三种不同达成方式');
   expect(text).toContain('击败代表该世界观战力上限的敌人');
@@ -136,11 +136,11 @@ describe('rollBuildWithRules（legacy 回归保护）', () => {
     }
   });
 
-  it('legacy 关掉时代背景: 出「关闭」记录且不掷该骰', () => {
-    const { build, records } = rollBuildWithRules(3, '二阶', 关('legacy', '时代背景'));
-    const row = records.find(r => r.标签 === '时代背景');
+  it('legacy 关掉来源地域: 出「关闭」记录且不掷该骰', () => {
+    const { build, records } = rollBuildWithRules(3, '二阶', 关('legacy', '来源地域'));
+    const row = records.find(r => r.标签 === '来源地域');
     expect(row?.映射).toContain('不参与生成限制');
-    expect(build.时代背景).toBe('');
+    expect(build.来源地域).toBe('');
     // 其他字段照常掷
     expect(records.some(r => r.标签 === '媒介来源' && r.映射.length > 0)).toBe(true);
   });
@@ -294,7 +294,7 @@ describe('IP热度（评审修复）', () => {
     }
   });
   it('legacy 关闭任一模块走通用掷骰路径时同样写入', () => {
-    expect(档位).toContain(rollBuildWithRules(3, '二阶', 关('legacy', '时代背景')).build.IP热度);
+    expect(档位).toContain(rollBuildWithRules(3, '二阶', 关('legacy', '来源地域')).build.IP热度);
   });
   it('tagged 自选主副标签不能相同（互斥）', () => {
     const { build, records } = rollBuildWithRules(3, '二阶', 全开('tagged'));

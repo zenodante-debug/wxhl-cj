@@ -12,14 +12,14 @@ import {
   type DungeonGenResult,
 } from '../dungeonRules';
 import { buildEnemyPrompt } from '../dungeonGen';
-import { 基准等级 } from '../crTable';
+import { 基准等级, 敌人锚定 } from '../crTable';
 
 const build: BuildRoll = {
   副本类型: '血腥',
   副本类型骰: 3,
-  媒介来源: '电子游戏',
-  题材大类: '科幻/未来',
-  时代背景: '近未来/赛博',
+  媒介来源: '单机游戏',
+  题材大类: '科幻',
+  来源地域: '日本',
   核心特色标签: '赛博朋克/矩阵空间',
   核心特色标签骰: 8,
   队友标签: '诡异民俗/中、日式恐怖',
@@ -47,6 +47,7 @@ const result = {
   副本来源: '《赛博朋克2077》（电子游戏）',
   副本背景: '一段背景描述',
   日常调和说明: '',
+  初始身份: '公司职员',
   主线任务: { 名称: '主线名', 说明: '主线说明' },
   支线任务: [
     { 名称: '支线一', 说明: '说明一', 物品名: '接入仓' },
@@ -80,7 +81,7 @@ const result = {
   事件点名角色: [],
 };
 
-const player = { 姓名: '刘林', 等级: 11, 阶位: '一阶', CR: 4.5, 晋升试炼: false };
+const player = { 姓名: '刘林', 等级: 11, 阶位: '一阶', CR: 4.5, 军衔: '列兵', 晋升试炼: false };
 
 describe('DungeonGenResultSchema', () => {
   it('接受合法结果', () => {
@@ -128,17 +129,21 @@ describe('mapToVariables', () => {
   });
 
   it('存档里的基准等级 === 敌人生成收到的基准等级（两处同源）', () => {
-    // store.generateEnemies 走的就是这句: buildEnemyPrompt(..., 基准等级(player.等级, player.CR))
-    // 分开写两遍偏移时, 这里会红 —— 那正是写进存档的基准等级与敌人实际等级对不上的情形
+    // store.generateEnemies 走的就是同组函数: 敌人锚定(player.等级, player.阶位, player.CR) 内的
+    // 保底/偏移与写进存档的基准等级同源。分开写两遍偏移时, 这里会红。
     const 写给存档 = (vars.当前副本元数据 as any).基准等级;
-    const 给敌人 = 基准等级(player.等级, player.CR);
+    const 给敌人 = 基准等级(player.等级, player.阶位, player.CR);
     expect(写给存档).toBe(给敌人);
-    const p = buildEnemyPrompt(build, '契约者: 刘林', '', 给敌人);
-    expect(p).toContain('主线基准等级 = Lv.15');
-    expect(p).toContain('BOSS Lv.18');     // round(15 × 1.2)
-    expect(p).toContain('杂兵 Lv.9');      // round(15 × 0.6)
-    // 反退化: 若某处又退回裸的玩家等级, 敌人等级会变成 round(11×…) 那一套
-    expect(p).not.toContain('主线基准等级 = Lv.11');
+    const 锚定 = 敌人锚定(player.等级, player.阶位, player.CR); // 保底 11 / 偏移 +4 / 封顶 20
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '', 锚定);
+    expect(p).toContain('保底等级 = Lv.11');
+    expect(p).toContain('CR 偏移 = +4');
+    expect(p).toContain('封顶 = Lv.20');
+    expect(p).toContain('杂兵 Lv.11'); // round(11 × 0.6) + 4
+    expect(p).toContain('精英 Lv.14'); // round(11 × 0.9) + 4
+    expect(p).toContain('BOSS Lv.17'); // round(11 × 1.2) + 4
+    // 反退化: 若某处退回「偏移不加」的旧口径, 杂兵会变成 7
+    expect(p).not.toContain('杂兵 Lv.7');
   });
 
   it('副本类型取构建骰的有效值', () => {
@@ -288,7 +293,7 @@ describe('晋升试炼 · 第 3 条支线奖励覆盖', () => {
   it('晋升试炼=true → 第 3 条支线奖励是晋升前缀, 且不含 UP/EXP 字样', () => {
     const r = 最小结果();
     const v: any = mapToVariables(r, { 队友标签: 'x', 队友标签骰: 1 } as any, 假奖励 as any,
-      { 姓名: '刘林', 等级: 20, 阶位: '一阶', CR: 3, 晋升试炼: true });
+      { 姓名: '刘林', 等级: 20, 阶位: '一阶', CR: 3, 军衔: '列兵', 晋升试炼: true });
     const 三条: any[] = Object.values(v.当前副本任务.支线任务);
     expect(三条[2].奖励.startsWith(晋升奖励前缀)).toBe(true);
     expect(三条[2].奖励).not.toContain('UP');
@@ -301,7 +306,7 @@ describe('晋升试炼 · 第 3 条支线奖励覆盖', () => {
     // 删掉 `下标 === 2 &&` 守卫会让三条奖励全被晋升奖励覆盖, 而只看 [2] 的断言发现不了。
     const r = 最小结果();
     const v: any = mapToVariables(r, { 队友标签: 'x', 队友标签骰: 1 } as any, 假奖励 as any,
-      { 姓名: '刘林', 等级: 20, 阶位: '一阶', CR: 3, 晋升试炼: true });
+      { 姓名: '刘林', 等级: 20, 阶位: '一阶', CR: 3, 军衔: '列兵', 晋升试炼: true });
     const 三条: any[] = Object.values(v.当前副本任务.支线任务);
     expect(三条[0].奖励).not.toContain(晋升奖励前缀);
     expect(三条[1].奖励).not.toContain(晋升奖励前缀);
@@ -311,7 +316,7 @@ describe('晋升试炼 · 第 3 条支线奖励覆盖', () => {
   it('面板文本的第 3 条支线奖励同样带前缀（与存档同源, 不给两份打架的事实）', () => {
     // 存档说「【晋升试炼】一阶→二阶…」而复制出去的面板印数值奖励 = 同一次生成给出两份打架的事实
     const r = 最小结果();
-    const player = { 姓名: '刘林', 等级: 20, 阶位: '一阶', CR: 3, 晋升试炼: true };
+    const player = { 姓名: '刘林', 等级: 20, 阶位: '一阶', CR: 3, 军衔: '列兵', 晋升试炼: true };
     const text = assemblePanelText(r, { 队友标签: 'x' } as any, 假奖励 as any, player);
     const 奖励行 = [...text.matchAll(/^奖励: (.*)$/gm)].map(m => m[1]);
     // 顺序: [0] 主线, [1..3] 支线 1~3, [4..5] 隐藏 1~2
@@ -323,14 +328,14 @@ describe('晋升试炼 · 第 3 条支线奖励覆盖', () => {
   it('晋升试炼=false → 第 3 条支线走原 composeRewardText 路径', () => {
     const r = 最小结果();
     const v: any = mapToVariables(r, { 队友标签: 'x', 队友标签骰: 1 } as any, 假奖励 as any,
-      { 姓名: '刘林', 等级: 11, 阶位: '一阶', CR: 3, 晋升试炼: false });
+      { 姓名: '刘林', 等级: 11, 阶位: '一阶', CR: 3, 军衔: '列兵', 晋升试炼: false });
     expect(Object.values(v.当前副本任务.支线任务)[2]).toMatchObject({ 奖励: '10 UP + 5 EXP + 【白色】消耗品：丙' });
   });
 
   it('四阶玩家的晋升奖励是「完全体形态」那条', () => {
     const r = 最小结果();
     const v: any = mapToVariables(r, { 队友标签: 'x', 队友标签骰: 1 } as any, 假奖励 as any,
-      { 姓名: '刘林', 等级: 80, 阶位: '四阶', CR: 9, 晋升试炼: true });
+      { 姓名: '刘林', 等级: 80, 阶位: '四阶', CR: 9, 军衔: '列兵', 晋升试炼: true });
     const 第三条: any = Object.values(v.当前副本任务.支线任务)[2];
     expect(第三条.奖励).toBe(晋升奖励前缀 + 晋升奖励表[3]);
   });

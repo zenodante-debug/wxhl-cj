@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { BuildRoll, RollRecord } from '../dice';
 import { buildDungeonPrompt, buildEnemyPrompt, buildEnterPrompt } from '../dungeonGen';
+import { 敌人锚定 } from '../crTable';
+
+/** 测试通用锚定: 一阶 Lv.11 @ CR 4.5 → 保底 11 / 偏移 +4 / 封顶 20 */
+const 锚定 = 敌人锚定(11, '一阶', 4.5);
 
 const build: BuildRoll = {
   副本类型: '和平',
-  媒介来源: '民俗怪谈',
-  题材大类: '现代/异能',
-  时代背景: '现代/当代',
+  媒介来源: '民俗·神话传说',
+  题材大类: '都市',
+  来源地域: '日本',
   核心特色标签: '规则怪谈/怪异模因',
   核心特色标签骰: 7,
   队友标签: '赛博朋克/矩阵空间',
@@ -204,12 +208,11 @@ describe('buildDungeonPrompt · 任务生成边界', () => {
   });
 
   it('血腥世界使用有限主线完成名额, 不再围绕猎杀指标', () => {
-    expect(p).toContain('25%~40%的主线完成名额');
-    expect(p).toContain('一个固定小队算作同一个完成名额');
-    expect(p).toContain('天下第一武道大会');
-    expect(p).toContain('进入8强算完成');
-    expect(p).toContain('3个金苹果');
-    expect(p).toContain('PVP只是竞争手段');
+    expect(p).toContain('25%~40%主线完成名额');
+    expect(p).toContain('同一固定小队算1个名额');
+    expect(p).toContain('武道大会/赌局/食戟');
+    expect(p).toContain('源质秘宝');
+    expect(p).toContain('PVP猎杀与爆【血腥钥匙】是竞争与暴富的核心手段');
     expect(p).not.toContain('动态博弈主线：主线围绕"生存名额"与"猎杀指标"展开');
   });
 
@@ -250,9 +253,11 @@ describe('buildEnterPrompt', () => {
 });
 
 describe('buildEnemyPrompt', () => {
-  it('敌人 prompt 含三类型、基准等级、内联规则与必需字段', () => {
-    const p = buildEnemyPrompt(build, '契约者: 刘林', '世界书内容', 11);
-    expect(p).toContain('Lv.11');
+  it('敌人 prompt 含三类型、等级锚定、内联规则与必需字段', () => {
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '世界书内容', 锚定);
+    expect(p).toContain('保底等级 = Lv.11');
+    expect(p).toContain('CR 偏移 = +4');
+    expect(p).toContain('封顶 = Lv.20');
     expect(p).toContain('杂兵');
     expect(p).toContain('精英');
     expect(p).toContain('BOSS');
@@ -262,26 +267,41 @@ describe('buildEnemyPrompt', () => {
   });
 
   it('把写入白名单铁律与装备防闪绝对值公式整段带上', () => {
-    const p = buildEnemyPrompt(build, '契约者: 刘林', '', 11);
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '', 锚定);
     expect(p).toContain('严禁写入');
     expect(p).toContain('装备防闪绝对值公式');
   });
 
   it('带上玩家数据与世界书参考原文', () => {
-    const p = buildEnemyPrompt(build, '契约者: 刘林', '世界书内容', 11);
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '世界书内容', 锚定);
     expect(p).toContain('契约者: 刘林');
     expect(p).toContain('世界书内容');
   });
 
-  it('按公式算好三者的等级并写进 prompt', () => {
-    const p = buildEnemyPrompt(build, '契约者: 刘林', '', 20);
-    expect(p).toContain('杂兵 Lv.12');   // round(20 × 0.6)
-    expect(p).toContain('精英 Lv.18');   // round(20 × 0.9)
-    expect(p).toContain('BOSS Lv.24');   // round(20 × 1.2)
+  it('按公式（round(保底×系数)+偏移, 逐档封顶）算好三者的等级并写进 prompt', () => {
+    // 二阶 Lv.24 @ CR 1.0 → 保底 24 / 偏移 +0 / 封顶 40
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '', 敌人锚定(24, '二阶', 1.0));
+    expect(p).toContain('保底等级 = Lv.24');
+    expect(p).toContain('杂兵 Lv.14');   // round(24 × 0.6)
+    expect(p).toContain('精英 Lv.22');   // round(24 × 0.9)
+    expect(p).toContain('BOSS Lv.29');   // round(24 × 1.2)
+  });
+
+  it('封顶会把越界的三类型等级夹住', () => {
+    // 一阶 Lv.11 @ CR 10.0 → 偏移 +35, 封顶 60; 三者均未越界为 42/45/48
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '', 敌人锚定(11, '一阶', 10.0));
+    expect(p).toContain('封顶 = Lv.60');
+    expect(p).toContain('杂兵 Lv.42');
+    expect(p).toContain('精英 Lv.45');
+    expect(p).toContain('BOSS Lv.48');
+    // 封顶真正生效: 五阶 Lv.100 @ CR 2.9 → BOSS round(120) 被夹到 100
+    const cap = buildEnemyPrompt(build, '契约者: 刘林', '', 敌人锚定(100, '五阶', 2.9));
+    expect(cap).toContain('BOSS Lv.100');
+    expect(cap).not.toContain('BOSS Lv.120');
   });
 
   it('敌人 prompt 声明了面板协议的优先级, 并收集剧情性加成', () => {
-    const p = buildEnemyPrompt(build, '契约者: 刘林', '世界书内容', 11);
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '世界书内容', 锚定);
     expect(p).toContain('不适用于本次生成');
     expect(p).toContain('属性自定义加成');
     // 把失败模式点死: AI 若在 JSON 前后追一份面板, extractJSON 会解析失败
