@@ -406,6 +406,9 @@ export function mountStatusbar(
     const extraCritMult = Number(_.get(entity, '衍生属性.暴击倍率额外加成', 0)) || 0;
     const extraActions = Number(_.get(entity, '衍生属性.行动次数额外加成', 0)) || 0;
     const extraTenacity = Number(_.get(entity, '衍生属性.韧性额外加成', 0)) || 0;
+    const extraPierce = Number(_.get(entity, '衍生属性.穿甲率额外加成', 0)) || 0;
+    const extraMomentum = Number(_.get(entity, '衍生属性.重装势能额外加成', 0)) || 0;
+    const extraTrueDef = Number(_.get(entity, '衍生属性.常驻真实防御额外加成', 0)) || 0;
 
     const jobMAttr = _.get(entity, '职业.主属性加成.属性', ''),
       jobMVal = Number(_.get(entity, '职业.主属性加成.值', 0)) || 0;
@@ -474,6 +477,8 @@ export function mountStatusbar(
     const aStr = Number(_.get(entity, '属性.实际.STR', 5)) || 5;
     const bAgi = Number(_.get(entity, '属性.基础.AGI', 5)) || 5;
     const bCon = Number(_.get(entity, '属性.基础.CON', 5)) || 5;
+    const bStr = Number(_.get(entity, '属性.基础.STR', 5)) || 5;
+    const bPer = Number(_.get(entity, '属性.基础.PER', 5)) || 5;
 
     const oldHpMax = Number(_.get(entity, '衍生属性.HP_最大', 0)) || 0;
     const oldMpMax = Number(_.get(entity, '衍生属性.MP_最大', 0)) || 0;
@@ -493,35 +498,46 @@ export function mountStatusbar(
     _.set(entity, '衍生属性.MP_最大', mpMax);
     _.set(entity, '衍生属性.耐力_最大', spMax);
 
-    const def = Math.floor((conMod + 5) * 0.2) + extraDef + eqDef;
+    const defBase = Math.floor((conMod + 5) * 0.2) + extraDef + eqDef;
     const dodge = Math.floor(10 + agiMod * 0.5 + extraDodge + eqDodge);
     const move = 5 + agiMod + extraMove;
     const maxLoad = aStr * 5 + extraLoad;
 
-    _.set(entity, '衍生属性.防御', def);
     _.set(entity, '衍生属性.闪避值', dodge);
     _.set(entity, '衍生属性.移动距离', move);
     _.set(entity, '衍生属性.负重_上限', maxLoad);
     _.set(entity, '衍生属性.负重_当前', eqWeight);
 
-    /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动次数/韧性）：基础公式由纯函数算，
-       额外加成由正文 AI 写、此处只读合算；防御用上面刚算好的实际防御 */
+    /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动次数/韧性/穿甲率/重装势能/常驻真实防御）：
+       基础公式由纯函数算，额外加成由正文 AI 写、此处只读合算。
+       注意防御：重装势能「每 1% 加 1% 实际防御」在纯函数内部乘区合成，
+       落库的 衍生属性.防御 是**含势能倍率**的最终值（11.1 口径）。 */
     const combat = 计算战斗衍生({
       实际AGI: aAgi,
       基础AGI: bAgi,
       基础CON: bCon,
-      防御: def,
+      基础STR: bStr,
+      基础PER: bPer,
+      防御: defBase,
+      负重kg: eqWeight,
       减伤率额外加成: extraReduce,
       暴击率额外加成: extraCritRate,
       暴击倍率额外加成: extraCritMult,
       行动次数额外加成: extraActions,
       韧性额外加成: extraTenacity,
+      穿甲率额外加成: extraPierce,
+      重装势能额外加成: extraMomentum,
+      常驻真实防御额外加成: extraTrueDef,
     });
+    _.set(entity, '衍生属性.防御', combat.防御);
     _.set(entity, '衍生属性.减伤率', combat.减伤率);
     _.set(entity, '衍生属性.暴击率', combat.暴击率);
     _.set(entity, '衍生属性.暴击倍率', combat.暴击倍率);
     _.set(entity, '衍生属性.行动次数', combat.行动次数);
     _.set(entity, '衍生属性.韧性', combat.韧性);
+    _.set(entity, '衍生属性.穿甲率', combat.穿甲率);
+    _.set(entity, '衍生属性.重装势能', combat.重装势能);
+    _.set(entity, '衍生属性.常驻真实防御', combat.常驻真实防御);
 
     let hpc = Number(_.get(entity, '衍生属性.HP_当前', 0)) || 0;
     let mpc = Number(_.get(entity, '衍生属性.MP_当前', 0)) || 0;
@@ -1177,11 +1193,14 @@ export function mountStatusbar(
         moveVal = _.get(der, '移动距离', 0),
         loadCur = _.get(der, '负重_当前', 0),
         loadMax = _.get(der, '负重_上限', 0),
-        reduceVal = _.get(der, '减伤率', 0),
+        reduceVal = _.get(der, '减伤率额外加成', 0),
         critRateVal = _.get(der, '暴击率', 5),
         critMultVal = _.get(der, '暴击倍率', 1.5),
         actionsVal = _.get(der, '行动次数', 1),
-        tenacityVal = _.get(der, '韧性', 0);
+        tenacityVal = _.get(der, '韧性', 0),
+        pierceVal = _.get(der, '穿甲率', 0),
+        momentumVal = _.get(der, '重装势能', 0),
+        trueDefVal = _.get(der, '常驻真实防御', 0);
 
       const job = _.get(m, '职业', {}),
         jobName = _.get(job, '名称', '');
@@ -1487,13 +1506,23 @@ export function mountStatusbar(
           loadMax +
           'kg</span></div>';
       h += '</div>';
-      /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动/韧性）：敌我都显示，战斗需要 */
+      /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动/韧性/穿甲/势能/真防）：敌我都显示，战斗需要。
+         减伤率按来源罗列（与个人面板同一口径）：防御减伤（由 衍生属性.防御 推）＋ 额外减伤 */
+      const eDefReduce = defVal > 0 ? Math.round((defVal / (defVal + 100)) * 1000) / 10 : 0;
       h += '<div class="grid-2" style="margin-top:2px;">';
-      h += '<div class="row"><span class="label">减伤率</span><span class="value-dim">' + reduceVal + '%</span></div>';
+      h +=
+        '<div class="row"><span class="label">减伤率</span><span class="value-dim">防御 ' +
+        eDefReduce +
+        '%｜额外 ' +
+        reduceVal +
+        '%</span></div>';
       h += '<div class="row"><span class="label">暴击率</span><span class="value-dim">' + critRateVal + '%</span></div>';
       h += '<div class="row"><span class="label">暴击倍率</span><span class="value-dim">×' + critMultVal + '</span></div>';
       h += '<div class="row"><span class="label">行动</span><span class="value-dim">' + actionsVal + '</span></div>';
       h += '<div class="row"><span class="label">韧性</span><span class="value-dim">' + tenacityVal + '%</span></div>';
+      h += '<div class="row"><span class="label">穿甲率</span><span class="value-dim">' + pierceVal + '%</span></div>';
+      h += '<div class="row"><span class="label">重装势能</span><span class="value-dim">' + momentumVal + '%</span></div>';
+      h += '<div class="row"><span class="label">真防</span><span class="value-dim">' + trueDefVal + '</span></div>';
       h += '</div>';
       h += '</div>';
 
@@ -1953,16 +1982,21 @@ export function mountStatusbar(
       const extraMove = d('契约者.衍生属性.移动距离额外加成', 0);
       const extraLoad = d('契约者.衍生属性.负重额外加成', 0);
 
-      const reduceVal = d('契约者.衍生属性.减伤率', 0),
-        critRateVal = d('契约者.衍生属性.暴击率', 0),
+      const critRateVal = d('契约者.衍生属性.暴击率', 0),
         critMultVal = d('契约者.衍生属性.暴击倍率', 0),
         actionsVal = d('契约者.衍生属性.行动次数', 0),
-        tenacityVal = d('契约者.衍生属性.韧性', 0);
+        tenacityVal = d('契约者.衍生属性.韧性', 0),
+        pierceVal = d('契约者.衍生属性.穿甲率', 0),
+        momentumVal = d('契约者.衍生属性.重装势能', 0),
+        trueDefVal = d('契约者.衍生属性.常驻真实防御', 0);
       const extraReduce = d('契约者.衍生属性.减伤率额外加成', 0);
       const extraCritRate = d('契约者.衍生属性.暴击率额外加成', 0);
       const extraCritMult = d('契约者.衍生属性.暴击倍率额外加成', 0);
       const extraActions = d('契约者.衍生属性.行动次数额外加成', 0);
       const extraTenacity = d('契约者.衍生属性.韧性额外加成', 0);
+      const extraPierce = d('契约者.衍生属性.穿甲率额外加成', 0);
+      const extraMomentum = d('契约者.衍生属性.重装势能额外加成', 0);
+      const extraTrueDef = d('契约者.衍生属性.常驻真实防御额外加成', 0);
 
       $c.find('#der-hp').html(
         editSpan(hpCur, '契约者.衍生属性.HP_当前') +
@@ -2001,14 +2035,10 @@ export function mountStatusbar(
           'kg' +
           (extraLoad ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraLoad})</span>` : ''),
       );
-      /* 战斗向衍生属性（只读计算值，无「当前值」可手调，故不用 editSpan） */
-      $c.find('#der-reduce').html(
-        reduceVal +
-          '%' +
-          (extraReduce
-            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraReduce}%)</span>`
-            : ''),
-      );
+      /* 减伤率按来源罗列（11.1 口径：AI 自己做乘法合成总额并写入 减伤率额外加成，
+         前端只罗列各来源的具体百分比，不再给「加法感」的合成数字——否则会加到一百以上） */
+      const defReduce = defVal > 0 ? Math.round((defVal / (defVal + 100)) * 1000) / 10 : 0;
+      $c.find('#der-reduce').html(`防御 ${defReduce}%｜额外 ${extraReduce}%`);
       $c.find('#der-critrate').html(
         critRateVal +
           '%' +
@@ -2036,6 +2066,27 @@ export function mountStatusbar(
           '%' +
           (extraTenacity
             ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraTenacity}%)</span>`
+            : ''),
+      );
+      /* 11.1 新增三项（只读计算值） */
+      $c.find('#der-pierce').html(
+        pierceVal +
+          '%' +
+          (extraPierce
+            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraPierce}%)</span>`
+            : ''),
+      );
+      $c.find('#der-momentum').html(
+        momentumVal +
+          '%' +
+          (extraMomentum
+            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraMomentum}%)</span>`
+            : ''),
+      );
+      $c.find('#der-truedef').html(
+        trueDefVal +
+          (extraTrueDef
+            ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraTrueDef})</span>`
             : ''),
       );
 

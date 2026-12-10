@@ -23,8 +23,11 @@ export function joinPath(parent: string, key: string): string {
   return parent + "['" + k.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "']";
 }
 
+/* 11.1 世界书六分类：持续伤害|控制|弱化|消耗|战斗增益|其他战斗机制。
+   「战斗增益」含「增益」子串天然命中增益词；四个负向分类并入减益词；
+   旧的 增益/减益/其他 写法保留兼容（旧存档还在用）。 */
 const 增益词 = /增益|强化|buff/i;
-const 减益词 = /减益|负面|debuff/i;
+const 减益词 = /减益|负面|debuff|持续伤害|控制|弱化|消耗/i;
 
 /** 特殊状态的分类归一：先认减益，再认增益，其余归其他 */
 export function statusKind(raw: unknown): '增益' | '减益' | '其他' {
@@ -54,12 +57,16 @@ export function renderSpecialStatusList(states: any, basePath: string): string {
     .map(function ([name, entry]) {
       const 对象 = entry !== null && typeof entry === 'object' && !Array.isArray(entry);
       const o: any = 对象 ? entry : null;
-      const kind = statusKind(o ? (o.分类 ?? o.类型) : '');
+      const 分类原文 = o ? (o.分类 ?? o.类型) : '';
+      const kind = statusKind(分类原文);
       const tag = kind === '增益' ? 'tag-green' : kind === '减益' ? 'tag-red' : 'tag-gray';
+      /* 标签文字优先显示原文分类（持续伤害/控制/弱化/消耗/战斗增益/其他战斗机制），
+         旧格式没有分类字段时退回粗类名（增益/减益/其他） */
+      const 标签 = !空值(分类原文) ? String(分类原文) : kind;
       const path = joinPath(basePath, name);
 
       let h =
-        '<div class="state-line"><span class="tag ' + tag + '">' + kind + '</span> ' +
+        '<div class="state-line"><span class="tag ' + tag + '">' + 标签 + '</span> ' +
         '<strong style="color:#ddd5c8;">' + name + '</strong>';
 
       if (!o) {

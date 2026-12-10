@@ -265,7 +265,7 @@
                       </div>
                       <div class="grid-2" style="margin-top: 2px">
                         <div class="row">
-                          <span class="label">减伤率</span><span class="value-dim" id="der-reduce">0%</span>
+                          <span class="label">减伤率</span><span class="value-dim" id="der-reduce">防御 0%｜额外 0%</span>
                         </div>
                         <div class="row">
                           <span class="label">暴击率</span><span class="value-dim" id="der-critrate">5%</span>
@@ -278,6 +278,15 @@
                         </div>
                         <div class="row">
                           <span class="label">韧性</span><span class="value-dim" id="der-tenacity">0%</span>
+                        </div>
+                        <div class="row">
+                          <span class="label">穿甲率</span><span class="value-dim" id="der-pierce">0%</span>
+                        </div>
+                        <div class="row">
+                          <span class="label">重装势能</span><span class="value-dim" id="der-momentum">0%</span>
+                        </div>
+                        <div class="row">
+                          <span class="label">真防</span><span class="value-dim" id="der-truedef">0</span>
                         </div>
                       </div>
                     </div>
@@ -543,7 +552,7 @@
                         ><span class="fac-req unlocked" data-req="0">已解锁</span>
                       </div>
                       <div class="fac-desc">
-                        按阶位划分的安全区（一阶至五阶物理隔离）。绝对禁止武力冲突。休息周期结束前1小时在此集合等待副本传送。提供摆摊区(免费，交易扣除10%手续费)以及物品面交。
+                        按阶位划分的安全区（物理隔离）：一阶 Lv.1~20 / 二阶 Lv.21~40 / 三阶 Lv.41~60 / 四阶 Lv.61~80 / 五阶 Lv.81~100。绝对禁止武力冲突。休息周期结束前1小时系统向全体契约者发出征召令，须在广场集合，传送门生成后进入副本。广场摆摊区免费、交易扣除10%手续费；固定店铺集中在商业区，广场不另设。
                       </div>
                     </div>
                     <div class="facility-item">
@@ -561,7 +570,7 @@
                         ><span class="fac-req locked" data-req="1">权限不足</span>
                       </div>
                       <div class="fac-desc">
-                        接取回廊发布的定向击杀/采集/侦查悬赏任务，在下一个常规副本中自动激活，奖励UP和少量EXP。
+                        接取回廊发布的定向击杀/采集/侦查悬赏任务，在下一个常规副本中自动激活。奖励 50~150 UP + 10~30 EXP，每个副本周期刷新一次。
                       </div>
                     </div>
                     <div class="facility-item">
@@ -617,27 +626,33 @@
                       <div class="fac-header">
                         <span class="fac-name">基础商店</span><span class="fac-req unlocked" data-req="0">已解锁</span>
                       </div>
-                      <div class="fac-desc">出售一阶白/蓝装备和全部基础消耗品。</div>
+                      <div class="fac-desc">
+                        一阶白色装备20~40UP / 极少量一阶蓝色装备80~180UP；治疗药剂15 / 强效治疗40 / 急救包80UP；精神药剂20 / 强效精神45 / 冥想熏香70UP；净化药剂25 / 万能解毒剂60 / 兴奋剂35UP；普通/穿甲/元素弹药20发各10/25/30UP；一阶基础技能卷轴50UP。不出售金色及以上品质装备与银色剧情物品。
+                      </div>
                     </div>
                     <div class="facility-item">
                       <div class="fac-header">
                         <span class="fac-name">高级市场</span><span class="fac-req locked" data-req="2">权限不足</span>
                       </div>
                       <div class="fac-desc">
-                        出售蓝/绿/金装备、高级消耗品、各阶技能卷轴及职业书。支持回收非绑定装备（原价40%~60%）。
+                        匹配当前阶位的蓝、金色装备（偶有概率刷新高一阶装备）、高级战术道具与稀有补给、各阶位高级技能卷轴；金色基础职业书3000~6000UP / 二转职业书25000UP。回收蓝色及以上非绑定装备（市场指导价40%~60%）。每次从副本返回主城自动刷新商品列表。
                       </div>
                     </div>
                     <div class="facility-item">
                       <div class="fac-header">
                         <span class="fac-name">军衔商店</span><span class="fac-req unlocked" data-req="0">已解锁</span>
                       </div>
-                      <div class="fac-desc">根据军衔等级开放对应货架，消耗稀有货币(RP)兑换高级战略物资与特权。</div>
+                      <div class="fac-desc">
+                        全息柜台按军衔徽章开放对应货架（列兵→元帅），只能购买当前军衔及以下商品；消耗 RP 兑换战略物资，全部不可交易/转让/寄售，同类增益不叠加。货架涵盖战斗急救、断肢修复、保命锚定、战略突围、顶级强化、准战略武器与元帅级特权（如魂归符1500RP、超脱契约3000RP）。
+                      </div>
                     </div>
                     <div class="facility-item">
                       <div class="fac-header">
                         <span class="fac-name">回廊密库</span><span class="fac-req locked" data-req="5">权限不足</span>
                       </div>
-                      <div class="fac-desc">出售极稀有的紫传职业书、天赋试炼入场券、三转书及单属性突破药剂。</div>
+                      <div class="fac-desc">
+                        独立于高级市场的第三层隐藏商店，贩卖触及规则边缘的极稀有战略物资，每赛季仅刷新一次：紫色传说职业书（每赛季全服1~2本，5000~10000UP）、天赋试炼入场券3000UP、属性突破药剂（单一属性突破软上限+5，持续一整个副本，2000UP）、三转职业书（按行情动态定价）。
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -650,28 +665,34 @@
                       <div class="fac-header">
                         <span class="fac-name">医疗中心</span><span class="fac-req unlocked" data-req="0">已解锁</span>
                       </div>
-                      <div class="fac-desc">全HP治愈(30UP) / 解除负面(20UP) / 断肢及失明修复(100UP)。</div>
+                      <div class="fac-desc">
+                        全HP治愈30UP / 解除单一负面状态20UP / 肢体修复100UP（断肢、器官缺失、失明等完全重塑）。仅提供肉体与精神状态恢复，不提供属性永久强化，不可复活已确认死亡的个体。
+                      </div>
                     </div>
                     <div class="facility-item">
                       <div class="fac-header">
                         <span class="fac-name">强化室</span><span class="fac-req unlocked" data-req="0">已解锁</span>
                       </div>
                       <div class="fac-desc">
-                        进行装备强化。基础技能升级（Lv.1-&gt;5）。上士军衔额外解锁高级技能训练。
+                        技能升级（通用/职业技能）：Lv.1→2 80×系数、2→3 150×、3→4 300×、4→5 500× UP（阶位映射系数 一1/二4/三9/四16/五25）。装备强化：费用 = 目标强化等级×100×装备阶位×目标等级所在阶位映射系数（Lv.1~20为1 / 21~40为4 / 41~60为9 / 61~80为16 / 81+为25），品质上限 白+5/蓝+20/金+40/紫+70/银无上限。
                       </div>
                     </div>
                     <div class="facility-item">
                       <div class="fac-header">
                         <span class="fac-name">职业馆</span><span class="fac-req unlocked" data-req="0">已解锁</span>
                       </div>
-                      <div class="fac-desc">出售白色/蓝色基础职业书与一转职业书。</div>
+                      <div class="fac-desc">
+                        白色基础职业书200~350UP（技能树浅，可一转）、蓝色进阶职业书500~900UP（技能树中等，可二转）、一转职业书800UP（需基础职业Lv.10且阶位≥二阶）。不出售二转及以上转职书与金色及以上基础职业书。
+                      </div>
                     </div>
                     <div class="facility-item">
                       <div class="fac-header">
                         <span class="fac-name">回廊铸造室</span
                         ><span class="fac-req locked" data-req="4">权限不足</span>
                       </div>
-                      <div class="fac-desc">可对蓝色及以上品质装备进行词条重铸，每件装备每赛季限3次。</div>
+                      <div class="fac-desc">
+                        对蓝色及以上品质装备的 1 条特定特效进行重铸，系统随机生成同品质新特效并明文展示，可拒绝（费用照扣）。费用 = 该装备市场指导价的 30% / 次，每件装备每赛季最多 3 次。不可重铸银色剧情与白色普通装备。
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -685,7 +706,9 @@
                         <span class="fac-name">个人储藏室</span
                         ><span class="fac-req unlocked" data-req="0">已解锁</span>
                       </div>
-                      <div class="fac-desc">存放当前不需携带入本的装备与物资的独立安全空间。</div>
+                      <div class="fac-desc">
+                        环绕广场外围的私人储存空间，内部无限大、免费使用、绝对安全，仅限本人及固定小队契约角色存取。不可储藏活物，也不可休息——休息与过夜须前往住宅区。
+                      </div>
                     </div>
                     <div class="facility-item">
                       <div class="fac-header">
@@ -693,7 +716,7 @@
                         ><span class="fac-req locked" data-req="3">权限不足</span>
                       </div>
                       <div class="fac-desc">
-                        花费100UP从三个随机副本中择一进入，或花费巨额UP指定回归曾经历的副本。并提供战前简报情报。
+                        高阶契约者主动干涉副本选择的权限，须在广场传送倒计时结束前进入完成设定。三选一调度100UP（明文展示三个随机副本的名称/难度系数/世界标签/副本类型，不消耗则强制随机分配）；刷新列表100UP；副本回归（500×当前阶位等级）UP，继承上次剧情线与原著好感度；指定调度（1000×当前阶位等级）UP，指定世界观及时间点前往。
                       </div>
                     </div>
                   </div>

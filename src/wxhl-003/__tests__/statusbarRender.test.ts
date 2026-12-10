@@ -23,9 +23,15 @@ describe('statusKind', () => {
     ['强化', '增益'],
     ['buff', '增益'],
     ['BUFF', '增益'],
+    ['战斗增益', '增益'],
     ['减益', '减益'],
     ['负面', '减益'],
     ['debuff', '减益'],
+    ['持续伤害', '减益'],
+    ['控制', '减益'],
+    ['弱化', '减益'],
+    ['消耗', '减益'],
+    ['其他战斗机制', '其他'],
     ['其他', '其他'],
     ['', '其他'],
   ])('%s → %s', (input, expected) => {
@@ -61,6 +67,18 @@ describe('renderSpecialStatusList', () => {
     expect(h).toContain('血统');
     expect(h).toContain('data-path="契约者.状态.特殊状态.狂暴.层数"');
     expect(h).toContain('层');
+  });
+
+  it('11.1 六分类：标签显示原文分类并正确上色', () => {
+    const 毒 = renderSpecialStatusList({ 中毒: { 分类: '持续伤害', 说明: '每回合掉血' } }, 'p');
+    expect(毒).toContain('tag-red');
+    expect(毒).toContain('持续伤害');
+    const 盾 = renderSpecialStatusList({ 护盾: { 分类: '战斗增益', 说明: '吸收伤害' } }, 'p');
+    expect(盾).toContain('tag-green');
+    expect(盾).toContain('战斗增益');
+    const 乱 = renderSpecialStatusList({ 怪: { 分类: '其他战斗机制', 说明: '特殊规则' } }, 'p');
+    expect(乱).toContain('tag-gray');
+    expect(乱).toContain('其他战斗机制');
   });
 
   it('缺省字段不渲染：没有层数就没有「层」字', () => {
