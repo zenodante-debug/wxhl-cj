@@ -787,10 +787,11 @@ export function mountStatusbar(
         '<div class="skill-line"><span style="color:#e0c080; font-weight:bold; font-size:15px;">' + name + '</span> ';
       if (lv !== '' && lv !== '无') h += '<span style="color:#a09080; font-size:12px;">Lv.' + lv + '</span> ';
       if (cat && cat !== '无') {
+        /* 技能只有「基础/高级/银色」三类，绝对无白/绿/蓝/金/紫颜色品质（世界书<技能系统>铁律）——
+           这里只按三类上色，禁止把分类当装备品质颜色渲染。 */
         let catClass = 'tag-gray';
-        if (cat.includes('银色') || cat.includes('传说') || cat.includes('唯一')) catClass = 'tag-purple';
-        else if (cat.includes('高级') || cat.includes('金色')) catClass = 'tag-orange';
-        else if (cat.includes('蓝色')) catClass = 'tag-blue';
+        if (cat.includes('银色')) catClass = 'tag-purple';
+        else if (cat.includes('高级')) catClass = 'tag-orange';
         h += '<span class="tag ' + catClass + '">' + cat + '</span> ';
       }
       if (type && type !== '无') h += '<span class="tag tag-blue">' + type + '</span> ';
