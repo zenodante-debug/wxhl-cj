@@ -2363,7 +2363,7 @@ export interface RolledDungeon {
   mateWorld?: string;
   /** 自选模式: 队友具体人物（指定后其他契约者必须恰好是他们） */
   mateNames?: string;
-  /** 每轮单独选: 是否额外匹配 1 名同人契约者（CR≥5 时面板可选） */
+  /** 每轮单独选: 是否额外匹配 1 名同人契约者（11.1 起面板常显, 无 CR 门控） */
   同人开关?: boolean;
   /** 那名同人契约者的性别 */
   同人性别?: '男' | '女' | '不限';
@@ -2404,20 +2404,21 @@ function saveRolledDungeons(list: RolledDungeon[]) {
 /** 各阶位的等级上限（下标 = `归一位阶` 的返回值 0..3）。五阶不在表内 —— 用户 2026-09-25 拍板 Lv.100 不触发晋升试炼 */
 const 晋升阶位上限 = [20, 40, 60, 80] as const;
 
-/** 按 CR 决定队友匹配池（规则 §三 与用户口径: ≥6 升一阶, ≥7 升两阶, =10 天榜） */
+/** 按 CR 与位阶决定队友匹配池（11.1 副本生成3 §三：CR相同或极度相近 → 同一位阶 → 等级相近；
+ *  **仅限同阶位匹配**，CR≥6/≥7 不再跨阶抬榜，CR10 炼狱同样只匹配同档——
+ *  高危玩家互相养蛊，不干扰常规玩家。仅限常规副本；EJS 事件点名了成员时以事件为准） */
 export function buildMatchPool(cr: number, 阶位: string): string {
   // 归一交给 `dice.ts` 的 `归一位阶`（一阶/1阶/一/1/第一阶/全角…都认）;
   // **失败策略刻意保持 `?? 0`**: 认不出就当一阶, 只影响队友匹配池的档位, 不写任何数值
   const idx = 归一位阶(阶位) ?? 0;
   if (cr <= 4) {
-    return `玩家 CR=${cr}（≤4）：请自由生成同阶契约者作为队友，**不要**从排行榜抓人。等级与玩家同阶相近。`;
+    return `玩家 CR=${cr}（≤4）：请自由生成同阶契约者作为队友，**不要**从排行榜抓人。等级与玩家同阶相近。人数不足时可编同阶路人 NPC 契约者补足。`;
   }
-  const 偏移 = cr >= 10 ? 4 - idx : cr >= 7 ? 2 : cr >= 6 ? 1 : 0;
-  const board = RANK_BOARDS[Math.min(4, idx + 偏移)];
+  const board = RANK_BOARDS[Math.min(4, idx)];
   const lines = board.items.map(i => `- [${i.name}]${i.realName} Lv.${i.lv}（${i.team} · ${i.className}）`);
-  return `玩家 CR=${cr}，阶位=${阶位}：从【${board.title}】中挑选队友。榜单候选（称号/真名/职业/势力均已公开）：
+  return `玩家 CR=${cr}，阶位=${阶位}：【仅限同阶位匹配】——从【${board.title}】中挑选队友。CR 再高也不跨阶抬榜（CR10 炼狱同样只匹配同档）。榜单候选（称号/真名/职业/势力均已公开）：
 ${lines.join('\n')}
-要求：被选中的契约者必须使用其真名（真名公开，禁止代号），并给出阵营。`;
+要求：被选中的契约者必须使用其真名（真名公开，禁止代号），并给出阵营。人数不足时可编同阶路人 NPC 契约者补足。`;
 }
 
 export const useDungeonGenStore = defineStore('dungeonGen', () => {
@@ -2746,6 +2747,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
           触发的动态事件 = 事件.触发;
           if (事件.跳过原因) lastError.value = '本次未注入动态事件：' + 事件.跳过原因;
           else if (事件.缺失.length) lastError.value = '控制器引用了找不到的条目：' + 事件.缺失.join('、');
+          else if (事件.非副本.length)
+            lastError.value = '回廊事件（非正式副本）未注入副本生成：' + 事件.非副本.join('、');
         }
       }
       const 匹配池 = buildMatchPool(player.CR, player.阶位);

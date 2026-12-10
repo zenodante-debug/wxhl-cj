@@ -1667,7 +1667,7 @@
               </div>
               <div class="cp-field">
                 <label class="cp-label cp-label-check">
-                  <input v-model="mateEnabled" type="checkbox" :disabled="(playerCR ?? 0) <= 4 || dungeonGenStore.rolling || dungeonGenStore.generating" />
+                  <input v-model="mateEnabled" type="checkbox" :disabled="dungeonGenStore.rolling || dungeonGenStore.generating" />
                   匹配同人契约者
                 </label>
                 <select v-model="mateGender" class="cp-select" :disabled="!mateEnabled">
@@ -1675,7 +1675,6 @@
                   <option value="男">男</option>
                   <option value="女">女</option>
                 </select>
-                <span v-if="(playerCR ?? 0) <= 4" class="set-hint">低 CR 没有榜单可退，队友本就是 IP 契约者</span>
               </div>
               <div v-if="eventEnabled && rollMode === 'custom'" class="refresh-err">
                 ⚠️ 已开启动态事件：其优先级高于上方所有自选字段，冲突时以事件为准。
@@ -2771,8 +2770,6 @@ async function onRemoveContract(name: string) {
 const playerCycle = ref<number>(1);
 // 注: 不能叫 playerTier —— 该名已被下方排行榜的 computed 占用
 const playerTierName = ref<string>('一阶');
-/** 契约者 CR: 决定同人契约者开关是否可用（与 `buildMatchPool` 的 `cr <= 4` 同一条分界线） */
-const playerCR = ref(0);
 /**
  * 本轮是否晋升试炼 —— 读条目上**掷骰时**记下的快照。
  *
@@ -2806,11 +2803,9 @@ function refreshPlayerCycle() {
     playerCycle.value = Number(vars?.stat_data?.契约者?.赛季信息?.当前副本周期) || 1;
     playerTierName.value = String(vars?.stat_data?.契约者?.头部?.阶位 ?? '') || '一阶';
     playerLevel.value = Number(vars?.stat_data?.契约者?.头部?.等级) || 1;
-    playerCR.value = Number(vars?.stat_data?.契约者?.头部?.CR) || 0;
   } catch (_) {
     playerCycle.value = 1;
     playerTierName.value = '一阶';
-    playerCR.value = 0;
   }
 }
 
@@ -2895,7 +2890,7 @@ const rollMode = ref<'random' | 'custom'>('random');
 const customWorld = ref('');
 const customMateWorld = ref('');
 const customMateNames = ref('');
-/** 每轮单独选: 是否额外匹配 1 名同人契约者（CR≥5 时才有意义, 低 CR 会禁用） */
+/** 每轮单独选: 是否额外匹配 1 名同人契约者（11.1 起一开始就能关掉, 无 CR 门控） */
 const mateEnabled = ref(false);
 const mateGender = ref<'男' | '女' | '不限'>('不限');
 /** 每轮单独选: 是否读取 EJS 动态事件。默认开（用户 2026-09-25 拍板） */
@@ -6668,8 +6663,7 @@ onUnmounted(() => {
   gap: 8px;
 
   // 提示文字比「标签 + 下拉」长得多, 让它独占一行（全仓的 .set-hint 本来也都是独占一行的块）。
-  // 否则它带着内容宽度参与同一行的伸缩, 会把同一行里的下拉挤到只剩 padding + border 的十几像素
-  // —— CR≤4 时同人性别下拉正好与提示同排。
+  // 否则它带着内容宽度参与同一行的伸缩, 会把同一行里的下拉挤到只剩 padding + border 的十几像素。
   .cp-field {
     flex-wrap: wrap;
   }

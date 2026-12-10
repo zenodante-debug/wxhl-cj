@@ -56,8 +56,8 @@ describe('buildEventSection · 只留事件条目', () => {
     expect(r.段落).not.toContain('规则正文');
   });
 
-  it('段落两端的「三条死命令」必须真的进了段落（把 + 段落尾 删掉就该红）', async () => {
-    // 这三句是「事件优先级最高」这个需求的**唯一**落地物（spec §五.2 自称「三句硬话, 缺一不可」）。
+  it('段落两端的「四条死命令」必须真的进了段落（把 + 段落尾 删掉就该红）', async () => {
+    // 这四句是「事件优先级与任务字段边界」这个需求的**唯一**落地物。
     // 只断言事件正文进了段落的话, 整个 `段落尾` 被删掉都不会有测试变红。
     const r = await buildEventSection({
       条目表: [
@@ -67,7 +67,8 @@ describe('buildEventSection · 只留事件条目', () => {
       ...假环境(),
     });
     expect(r.触发).toEqual(['事件_甲']);
-    expect(r.段落).toContain('【三条死命令】');
+    expect(r.段落).toContain('【四条死命令】');
+    expect(r.段落).not.toContain('【三条死命令】');
     expect(r.段落).toContain('一律不生效');
     expect(r.段落).toContain('完全由事件接管');
   });
@@ -77,6 +78,28 @@ describe('buildEventSection · 只留事件条目', () => {
     expect(r.触发).toEqual([]);
     expect(r.段落).toBe('');
     expect(r.跳过原因).toBeUndefined();
+  });
+
+  it('明确区分副本任务内容与契约者动态遭遇', async () => {
+    const 控制器 = {
+      名称: 'EJS/x',
+      正文: `<%- await getwi('事件_中期试炼_中忍考试') %><%- await getwi('事件_恶魔旅团') %>`,
+    };
+    const r = await buildEventSection({
+      条目表: [
+        控制器,
+        事件('事件_中期试炼_中忍考试', '胜利条件: 通过中忍考试。原著世界事件: 木叶崩溃计划。'),
+        事件('事件_恶魔旅团', '恶魔旅团围剿契约者，帮助塞拉菲娜突围。'),
+      ],
+      ...假环境(),
+    });
+    expect(r.段落).toContain('只有事件正文明确给出');
+    expect(r.段落).toContain('通关条件');
+    expect(r.段落).toContain('原著世界事件');
+    expect(r.段落).toContain('主线任务、支线任务、世界事件、副本成就、隐藏任务');
+    expect(r.段落).toContain('恶魔旅团围剿、帮助塞拉菲娜');
+    expect(r.段落).toContain('动态遭遇');
+    expect(r.段落).not.toContain('主线任务、世界事件、支线任务必须与之相称');
   });
 });
 
@@ -182,5 +205,33 @@ describe('buildEventSection · 注入契约', () => {
     });
     expect(r.缺失).toEqual([]);
     expect(r.触发).toEqual(['事件_甲']);
+  });
+
+  it('圣杯战争（非正式副本）被剔除出注入段与触发, 单独记进 非副本', async () => {
+    const r = await buildEventSection({
+      条目表: [
+        { 名称: 'EJS/x', 正文: `<%- await getwi('事件_甲') %>\n<%- await getwi('事件_回廊圣杯战争') %>` },
+        事件('事件_甲', '甲的正文'),
+        事件('事件_回廊圣杯战争', '休息期娱乐活动（非正式副本）：绝对不是正式副本……'),
+      ],
+      ...假环境(),
+    });
+    expect(r.触发).toEqual(['事件_甲']);
+    expect(r.非副本).toEqual(['事件_回廊圣杯战争']);
+    expect(r.段落).toContain('甲的正文');
+    expect(r.段落).not.toContain('休息期娱乐活动');
+  });
+
+  it('本次只有圣杯战争 → 段落为空但仍记入 非副本（供界面提示）', async () => {
+    const r = await buildEventSection({
+      条目表: [
+        { 名称: 'EJS/x', 正文: `<%- await getwi('事件_回廊圣杯战争') %>` },
+        事件('事件_回廊圣杯战争', '绝对不是正式副本'),
+      ],
+      ...假环境(),
+    });
+    expect(r.段落).toBe('');
+    expect(r.触发).toEqual([]);
+    expect(r.非副本).toEqual(['事件_回廊圣杯战争']);
   });
 });

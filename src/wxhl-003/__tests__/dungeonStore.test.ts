@@ -67,6 +67,20 @@ describe('buildMatchPool · CR 边界', () => {
   it('CR=6 → 也走榜单', () => {
     expect(buildMatchPool(6, '一阶')).toContain('榜单候选');
   });
+
+  /* 11.1 口径：仅限同阶位匹配，CR 不再跨阶抬榜（副本生成3 §三） */
+  it('CR=10 一阶 → 仍只匹配人榜，不给天榜', () => {
+    const p = buildMatchPool(10, '一阶');
+    expect(p).toContain('人榜');
+    expect(p).not.toContain('天榜');
+  });
+
+  it('CR=7 三阶 → 只给玄榜，不跨阶抬到天榜/地榜', () => {
+    const p = buildMatchPool(7, '三阶');
+    expect(p).toContain('玄榜');
+    expect(p).not.toContain('地榜');
+    expect(p).not.toContain('天榜');
+  });
 });
 
 describe('副本规则偏好加载（评审修复）', () => {

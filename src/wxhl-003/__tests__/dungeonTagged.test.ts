@@ -25,6 +25,25 @@ const 关 = (mode: 'tagged' | 'legacy', ...keys: string[]): DungeonRuleConfig =>
   return c;
 };
 
+const 期待任务提示词 = (text: string) => {
+  expect(text).toContain('局部、相对简单且可验证目标');
+  expect(text).toContain('摧毁一个食死徒据点');
+  expect(text).toContain('固有角色不得成为主线的击杀、护送、求助或最终阻碍对象');
+  expect(text).toContain('25%~40%的主线完成名额');
+  expect(text).toContain('一个固定小队算作同一个完成名额');
+  expect(text).toContain('天下第一武道大会');
+  expect(text).toContain('进入8强算完成');
+  expect(text).toContain('3个金苹果');
+  expect(text).toContain('PVP只是竞争手段');
+  expect(text).toContain('一至五星成就只按探索深度、技巧与叙事影响分级');
+  expect(text).toContain('六项成就至少覆盖三种不同达成方式');
+  expect(text).toContain('击败代表该世界观战力上限的敌人');
+  expect(text).toContain('单纯承受伤害存活');
+  expect(text).not.toContain('实际承受代表该世界观上限的输出并存活');
+  expect(text).not.toContain('动态博弈主线：主线围绕"生存名额"与"猎杀指标"展开');
+  expect(text).not.toContain('触碰并逆转世界底层规则');
+};
+
 describe('带标签版常量', () => {
   it('100 项标签 / 13 题材 / 21 媒介 / 12 地域, 7-6 在表内', () => {
     expect(TAGGED_TAGS).toHaveLength(100);
@@ -253,6 +272,9 @@ describe('composeDungeonRulePrompt', () => {
     expect(out).not.toContain('③ 时代背景（D6的③）'); // 旧规则正文被整段替换（legacy 独有的时代骰段不在了）
     expect(out).toContain('题材大类（D13'); // 世界书 10.3 的新版题材表在
     expect(out).toContain('媒介来源（D21');
+    expect(out).toContain('动态事件仅在其明确给出副本通关条件、副本任务或原著世界事件时');
+    expect(out).not.toContain('生效的动态事件、玩家手填世界观与队友的既有优先级继续适用');
+    期待任务提示词(out);
   });
 
   it('关闭的模块在锁定骰值里写明「已关闭」并加总说明', () => {
@@ -287,6 +309,12 @@ describe('legacy 文本与世界书 10.3 同步', () => {
     expect(DUNGEON_GENERATION_RULES).toContain('炼狱_10.0');
     expect(DUNGEON_GENERATION_RULES).toContain('险象环生');
   });
+
+  it('legacy 与 tagged 规则都使用新的任务边界', () => {
+    期待任务提示词(DUNGEON_GENERATION_RULES);
+    期待任务提示词(TAGGED_DUNGEON_RULES);
+  });
+
   it('compose 的副模块段提取正则仍能匹配（替换 legacy 文本时必须保持）', () => {
     const m = DUNGEON_GENERATION_RULES.match(/### 3\. 副模块判定[\s\S]*?(?=### 4\. IP热度判定)/);
     expect(m).toBeTruthy();

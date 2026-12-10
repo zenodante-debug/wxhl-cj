@@ -155,10 +155,14 @@ describe('buildDungeonPrompt · 动态事件段', () => {
     expect(p.indexOf('正文在这里')).toBeLessThan(p.indexOf('============ 契约者数据'));
   });
 
-  it('事件段存在时, 锁定骰值段末尾追加「以动态事件为准」的例外', () => {
+  it('事件段存在时, 锁定骰值段只给明确的副本规则例外', () => {
     const p = buildDungeonPrompt(build, records, 'c', '', '池', '一阶', 11, '危机四伏',
       undefined, undefined, { 动态事件段: 'X' });
     expect(p).toContain('以动态事件为准');
+    expect(p).toContain('明确给出');
+    expect(p).toContain('通关条件');
+    expect(p).toContain('原著世界事件');
+    expect(p).not.toContain('强制要求某个字段');
   });
 
   it('事件段不存在时, 那句话一个字都不出现（不给不开事件的玩家引入松动）', () => {
@@ -187,6 +191,41 @@ describe('buildDungeonPrompt · 事件点名角色输出契约', () => {
   it('JSON 契约与说明里都声明了「事件点名角色」, 且禁止把契约者本人列进去', () => {
     expect(p).toContain('事件点名角色');
     expect(p).toContain('不要把契约者本人');
+  });
+});
+
+describe('buildDungeonPrompt · 任务生成边界', () => {
+  const p = buildDungeonPrompt(build, records, 'c', '', '池', '一阶', 11, '危机四伏');
+
+  it('主线是局部简单目标, 且不绑定固有角色', () => {
+    expect(p).toContain('局部、相对简单且可验证目标');
+    expect(p).toContain('摧毁一个食死徒据点');
+    expect(p).toContain('固有角色不得成为主线的击杀、护送、求助或最终阻碍对象');
+  });
+
+  it('血腥世界使用有限主线完成名额, 不再围绕猎杀指标', () => {
+    expect(p).toContain('25%~40%的主线完成名额');
+    expect(p).toContain('一个固定小队算作同一个完成名额');
+    expect(p).toContain('天下第一武道大会');
+    expect(p).toContain('进入8强算完成');
+    expect(p).toContain('3个金苹果');
+    expect(p).toContain('PVP只是竞争手段');
+    expect(p).not.toContain('动态博弈主线：主线围绕"生存名额"与"猎杀指标"展开');
+  });
+
+  it('一至五星成就多样化, 六星只保留击败世界观上限单路线（硬抗不算）', () => {
+    expect(p).toContain('一至五星成就只按探索深度、技巧与叙事影响分级');
+    expect(p).toContain('六项成就至少覆盖三种不同达成方式');
+    expect(p).toContain('击败代表该世界观战力上限的敌人');
+    expect(p).toContain('单纯承受伤害存活不算');
+    expect(p).not.toContain('实际承受代表该世界观上限的输出并存活');
+    expect(p).not.toContain('触碰并逆转世界底层规则');
+  });
+
+  it('最终 JSON 前有一轮任务边界复核', () => {
+    expect(p).toContain('输出前任务边界复核');
+    expect(p).toContain('EJS 明确给出的副本通关条件');
+    expect(p.indexOf('输出前任务边界复核')).toBeLessThan(p.indexOf('只返回一个 JSON 对象'));
   });
 });
 
