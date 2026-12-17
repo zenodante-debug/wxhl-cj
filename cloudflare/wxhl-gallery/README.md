@@ -1,55 +1,65 @@
 # wxhl-gallery · 角色图鉴 Worker 部署说明
 
-无限回廊小手机「角色图鉴」app 的云端后端：抓 imgur.la（Chevereto 4）相册，按图片标题分组成图链 JSON。
+无限回廊小手机「角色图鉴」app 的云端后端：读 GitHub 公开图床仓库（`zenodante-debug/wxhl-gallery`），按文件名分组排序出图链 JSON，并通过 `/img` 代理转发图片（国内直连 Cloudflare 节点、浏览器一年 immutable 缓存）。
 
+```text
+小手机（src/wxhl-003/gallery） → gallery.657868.xyz → GitHub（zenodante-debug/wxhl-gallery）
 ```
-小手机（src/wxhl-003/gallery） → gallery.657868.xyz → imgur.la 相册（albumid=6ZMlV）
-```
 
-图片本体始终由 imgur.la 直链加载，本 Worker 只返回清单 JSON，不转发、不存储图片。
+## 文件名分组与排序约定（传图必读）
 
-## 标题分组约定（传图必读）
+把图片放进图床仓库的 `images/` 目录（缩略图放 `thumbs/`，同名自动配对；没放缩略图时自动用大图兜底）：
 
-往相册传图后，在图床把图片**标题**改成约定格式：
+- `雪莉-1.jpg`、`雪莉-2.jpg` → 角色「雪莉」（取第一个 `-` 之前的部分，全角 `－` 同样识别）
+- `白夜.jpg`（无分隔符）→ 角色「白夜」
+- 分隔符开头 → 归入「未命名」组（仍显示，不丢弃）
 
-- `雪莉-战斗`、`雪莉-日常` → 角色「雪莉」（取第一个 `-` 之前的部分，全角 `－` 同样识别）
-- `白夜`（无分隔符）→ 角色「白夜」
-- 空标题或分隔符开头 → 归入「未命名」组（仍显示，不丢弃）
+**排序**：同一角色内，文件名（去扩展名）以 `-数字` 结尾的按数字升序（`雪莉-1`、`雪莉-2`、`雪莉-10`），数字最小的当封面；无数字结尾的排在最后。
 
-**排序**：同一角色内，标题以 `-数字` 结尾的按数字升序（`雪莉-1`、`雪莉-2`、`雪莉-10`），数字最小的当封面；无数字结尾的排在最后。
-
-Worker 缓存 10 分钟：传图后最迟 10 分钟在手机端刷新可见。
+Worker 缓存 10 分钟：推送新图后最迟 10 分钟在手机端刷新可见。
 
 ## 接口
 
 | 方法/路径 | 说明 |
-|---|---|
-| `GET /gallery` | `{ updated, characters: [{ name, images: [{ id, title, thumb, full, viewer }] }] }`。`thumb`/`full` 是 `/img` 代理 URL（见下），`viewer` 是 imgur.la 观看页。`Cache-Control: public, max-age=600`，CORS `*`。相册为空 → `characters: []`（正常态）。抓取失败 → `502` + 纯文本原因（响亮失败） |
-| `GET /img?u=<imgur.la 图链>` | 图片代理：转发图床字节，剥掉 Set-Cookie，回 `Cache-Control: public, max-age=31536000, immutable` + Cloudflare edge 缓存。白名单：非 imgur.la 的 `u` → 400 |
+| --- | --- |
+| `GET /gallery` | `{ updated, characters: [{ name, images: [{ id, title, thumb, full, viewer }] }] }`。`thumb`/`full` 是 `/img` 代理 URL，`viewer` 是 GitHub 文件页。`Cache-Control: public, max-age=600`，CORS `*`。空目录 → `characters: []`（正常态）。读取失败 → `502` + 纯文本原因（响亮失败） |
+| `GET /img?u=<本仓库 raw.githubusercontent.com 图链>` | 图片代理：转发图片字节，按扩展名修好 `image/*` Content-Type，剥掉 `Set-Cookie`，回 `Cache-Control: public, max-age=31536000, immutable` + Cloudflare edge 缓存。白名单：非本仓库前缀的 `u` → 400 |
 | `OPTIONS /gallery` | CORS 预检 204 |
 | 其他路径 | 404 |
 
-## 图片缓存原理（为什么有 /img 代理）
+## 缓存不变性（为什么只下载新图、老图永不重下）
 
-imgur.la（Chevereto）的图片响应**每次都带旋转的 `Set-Cookie` 会话**，浏览器/WebView 因此拒绝长期缓存——表现为「每次打开图鉴都重新下载」。
-`/img` 代理转发时剥掉会话 Cookie、回一年 immutable 长缓存：**URL 不变 = 浏览器永不再下载；新图 = 新图链 = 自然下载**。
-Cloudflare edge 缓存同时兜底：同一节点第二次请求不回源、不计 Worker 时长。
+1. Worker 读取 GitHub 仓库的 `tree` 列表与 `tree-commit-info` 单文件提交记录，每张图的 `full` 和 `thumb` 都锚定**该文件自己的最后提交 SHA**（而不是仓库全局 HEAD）。
+2. 当你新增或替换某张图提交到 GitHub 后：
+   - **未改动的老图**：单文件 SHA 不变 → `/img?u=...` URL 完全不变 → 浏览器 100% 命中 `immutable` 一年缓存，**零流量**。
+   - **新增或覆盖的图**：拥有新 SHA → 新 URL → 浏览器只下载这张新图。
+3. 回退通道（GitHub REST API `/contents/`）同理，改用每张图独立的 blob `sha` 拼 `?v=` 版本参数。
 
-## 抓取原理（imgur.la / Chevereto 4）
+## 读取原理（无 60 次/小时限流）
 
-1. `GET 相册页`：从 `Set-Cookie` 建会话，从 HTML 提取 `PF.obj.config.auth_token`（40 位 hex，每次抓取重拿，不持久化）。
-2. `POST /json` 翻页：`action=list&list=images&from=album&albumid=6ZMlV&page=N&sort=date_desc&auth_token=<token>`，第 N≥2 页加 `seek=<上页 seekEnd>`；`seekEnd` 为空字符串即结束。硬上限 20 页（480 张）防死循环。
-3. 每个列表项的 `data-object` 属性是 URL 编码 JSON：`id_encoded` / `title` / `thumb.url` / `image.url`（原图）。
+- **主通道**：请求 `https://github.com/zenodante-debug/wxhl-gallery/tree/main/{images,thumbs}` 与 `tree-commit-info/main/{images,thumbs}`（带 `Accept: application/json`），不走 `api.github.com`，不受未认证 60 次/小时 IP 限流。
+- **回退通道**：若主通道报错，自动回退到 `https://api.github.com/repos/zenodante-debug/wxhl-gallery/contents/{images,thumbs}`。
+- 两条通道都失败时响亮返回 HTTP 502 + 错误说明，绝不静默返回空数组。
 
-## 部署（无 wrangler，后台粘贴）
+## 以后怎么加图 / 换图 / 删图
 
-1. Cloudflare 后台 → Workers → 新建 Worker → 把 `worker.js` **全文粘贴**进代码编辑器 → Deploy。
-2. Worker 设置 → Triggers → 加路由 `gallery.657868.xyz`（会自动建 DNS，与 market/cygf 两次先例相同）。
-3. 冒烟：`node smoke.mjs`（打线上 `https://gallery.657868.xyz/gallery`）。
+### 方式 A（推荐，本地一键同步压缩）
 
-## 故障排查
+1. 把新立绘（按 `角色名-序号.png/jpg` 命名）放进本地文件夹 `D:\zhuomian\无限回廊\封面图\无限回廊封面图\`（删图就从该文件夹删）。
+2. 在本仓库根目录执行：
 
-- 手机端显示 502 错误文本：照文本排查——
-  - `相册页未找到 auth_token` / `列表项全部解析失败`：imgur.la 页面结构变了（Chevereto 改版），需重抓 fixture（`fixtures/list-page.html`）并修 `worker.js` 的解析。
-  - `图床列表接口返回 xxx`：图床单方面拒绝（频控/维护），稍后再试。
-- `fixtures/list-page.html` 是线上真实列表项 HTML（2026-11-14 抓自 imgur.la 首页公开列表），测试依赖它；结构变化时按 `worker.test.js` 头部说明重抓。
+   ```powershell
+   .\scripts\sync-gallery.ps1
+   ```
+
+   脚本会自动增量压缩新图/改过的图（原分辨率 JPG Q88 进 `images/`，420px 缩略图 JPG Q80 进 `thumbs/`）、清理已删图片，并提交到本地图床仓库；按末尾提示执行 `git push` 即可（或加 `-Push` 参数直接推送）。
+
+### 方式 B（网页零命令行）
+
+打开 `https://github.com/zenodante-debug/wxhl-gallery/tree/main/images` → Add file → Upload files 拖入图片提交即可（不传 `thumbs/` 也能正常显示，会自动用大图）。
+
+## 部署 Worker（无 wrangler，后台粘贴）
+
+1. Cloudflare 后台 → Workers → 打开 `wxhl-jslh` → 编辑代码 → 把 `worker.js` **全文覆盖粘贴** → Deploy。
+2. 路由保持 `gallery.657868.xyz/*`（已有 DNS `AAAA gallery 100::` Proxied）。
+3. 冒烟：`node cloudflare/wxhl-gallery/smoke.mjs`。

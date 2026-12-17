@@ -1,6 +1,8 @@
 // 线上冒烟：打 https://gallery.657868.xyz/gallery 验证部署
-// 用法: node smoke.mjs
+// 用法: node cloudflare/wxhl-gallery/smoke.mjs
 const BASE = 'https://gallery.657868.xyz';
+const EXPECTED_RAW_PREFIX = 'https://raw.githubusercontent.com/zenodante-debug/wxhl-gallery/';
+const EXPECTED_VIEWER_PREFIX = 'https://github.com/zenodante-debug/wxhl-gallery/blob/main/images/';
 
 let pass = 0,
   fail = 0;
@@ -26,7 +28,7 @@ check('characters 是数组', Array.isArray(body.characters));
 const chars = body.characters ?? [];
 const imgCount = chars.reduce((n, c) => n + (c.images?.length ?? 0), 0);
 if (chars.length === 0) {
-  console.log('  ℹ️  相册为空（characters: []）——属正常态，传图后重跑本脚本');
+  console.log('  ℹ️  仓库 images/ 为空（characters: []）——属正常态，推送图片后重跑本脚本');
 }
 for (const c of chars) {
   const ok =
@@ -37,21 +39,26 @@ for (const c of chars) {
         i.id &&
         i.thumb?.startsWith(BASE + '/img?u=') &&
         i.full?.startsWith(BASE + '/img?u=') &&
-        decodeURIComponent(new URL(i.full).searchParams.get('u')).startsWith('https://imgur.la/images/') &&
-        i.viewer === 'https://imgur.la/image/' + i.id,
+        decodeURIComponent(new URL(i.full).searchParams.get('u')).startsWith(EXPECTED_RAW_PREFIX) &&
+        i.viewer?.startsWith(EXPECTED_VIEWER_PREFIX),
     );
   check(`角色「${c.name}」${c.images?.length ?? 0} 张，字段齐全（图链走 /img 代理）`, ok);
 }
 
-// /img 代理实测：第一张缩略图应回 200 + image/* + immutable 长缓存 + 无 Set-Cookie
+// /img 代理实测：第一张缩略图与大图都应回 200 + image/* + immutable 长缓存 + 无 Set-Cookie
 const first = chars.flatMap(c => c.images ?? [])[0];
 if (first) {
   console.log(`\n=== GET 图片代理（${first.id}） ===`);
-  const imgRes = await fetch(first.thumb);
-  check('HTTP 200', imgRes.status === 200, `got ${imgRes.status}`);
-  check('Content-Type 是图片', (imgRes.headers.get('content-type') ?? '').startsWith('image/'));
-  check('immutable 长缓存', (imgRes.headers.get('cache-control') ?? '').includes('immutable'));
-  check('无 Set-Cookie（缓存不被会话破坏）', imgRes.headers.get('set-cookie') === null);
+  const thumbRes = await fetch(first.thumb);
+  check('缩略图 HTTP 200', thumbRes.status === 200, `got ${thumbRes.status}`);
+  check('缩略图 Content-Type 是图片', (thumbRes.headers.get('content-type') ?? '').startsWith('image/'));
+  check('缩略图 immutable 长缓存', (thumbRes.headers.get('cache-control') ?? '').includes('immutable'));
+  check('缩略图无 Set-Cookie', thumbRes.headers.get('set-cookie') === null);
+
+  const fullRes = await fetch(first.full);
+  check('大图 HTTP 200', fullRes.status === 200, `got ${fullRes.status}`);
+  check('大图 Content-Type 是图片', (fullRes.headers.get('content-type') ?? '').startsWith('image/'));
+  check('大图 immutable 长缓存', (fullRes.headers.get('cache-control') ?? '').includes('immutable'));
 }
 
 console.log(`\n结果: ${pass} 过 / ${fail} 挂（角色数 ${chars.length} / 图片数 ${imgCount}）`);
