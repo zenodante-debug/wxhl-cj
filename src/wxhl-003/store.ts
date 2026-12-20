@@ -74,6 +74,7 @@ import {
 import {
   SettlementItemsSchema,
   computeSettlement,
+  parseBattleRecord,
   汇总基础奖励,
   assembleSettlementPanel,
   buildSettlementWrites,
@@ -87,6 +88,8 @@ import {
 } from './settlementRules';
 import { buildItemGenPrompt, buildSettlementEnterPrompt } from './settlementGen';
 import { sanitizeJsonSchema, 结构化输出被拒 } from './schemaSanitize';
+import { directFetchChat, type DirectFetchError } from './aiTransport';
+import { copyText } from './clipboard';
 import { pushSyslog } from './syslog';
 
 const SK = 'wxhl003_settings';
@@ -382,47 +385,58 @@ export async function aiGenerate(
   jsonSchema?: { name: string; value: Record<string, any> },
 ): Promise<string> {
   if (!cfg.url || !cfg.apiKey) throw new Error('API 未配置');
-  if (typeof generateRaw !== 'function') throw new Error('generateRaw 不可用');
 
-  // 如果要求JSON，prompt前缀加死命令
   let prompt = userInput;
   if (jsonSchema) {
     prompt = `【死命令】你只能返回一个合法的 JSON，不能包含任何 markdown、标题、解释性文字。直接输出 JSON。\n\n${userInput}`;
   }
 
   let lastErr = '';
-  // 降级标记: API 拒收结构化 schema 后, 后续尝试一律不再携带 json_schema。
-  // **上次就拒收过的端点，这次直接不带** —— 否则每次调用都要白撞一次失败请求。
   let schema已降级 = 端点拒收过子schema.has(端点键(cfg));
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      console.info('[wxhl003] 第' + (attempt + 1) + '次调用 model:', cfg.model);
-      const config: any = {
-        user_input: prompt,
-        custom_api: { apiurl: cfg.url, key: cfg.apiKey, model: cfg.model },
-        ordered_prompts: ['user_input'],
-        should_silence: true,
-        max_chat_history: 0,
-      };
-      if (jsonSchema && !schema已降级) {
-        config.json_schema = { name: jsonSchema.name, strict: true, value: sanitizeJsonSchema(jsonSchema.value) };
+      console.info('[wxhl003] 第' + (attempt + 1) + '次调用(直连) model:', cfg.model);
+      let text = '';
+      try {
+        text = await directFetchChat(cfg, prompt, jsonSchema && !schema已降级 ? jsonSchema : null);
+      } catch (fetchErr: any) {
+        if (!fetchErr?.__wxhlNetworkErr || typeof generateRaw !== 'function') throw fetchErr;
+        console.warn('[wxhl003] 直连 fetch 受 CORS/网络限制，回退 generateRaw:', fetchErr.message);
+        const config: any = {
+          user_input: prompt,
+          custom_api: { apiurl: cfg.url, key: cfg.apiKey, model: cfg.model },
+          ordered_prompts: ['user_input'],
+          should_silence: true,
+          max_chat_history: 0,
+        };
+        if (jsonSchema && !schema已降级) {
+          config.json_schema = { name: jsonSchema.name, strict: true, value: sanitizeJsonSchema(jsonSchema.value) };
+        }
+        try {
+          const result = await generateRaw(config);
+          text = typeof result === 'string' ? result : (result as any).content || '';
+        } catch (rawErr: any) {
+          const rawMsg = rawErr?.message || String(rawErr);
+          if (/向量召回|尚未完成/.test(rawMsg)) {
+            const fatal = new Error(
+              `直连 API 被浏览器跨域(CORS)或网络拦截(${fetchErr.message})，回退酒馆 generateRaw 时又被数据库插件拦截(${rawMsg})。请检查 API 地址是否正确、中转站是否允许浏览器跨域(CORS)。`,
+            ) as DirectFetchError;
+            fatal.__wxhlFatal = true;
+            throw fatal;
+          }
+          throw rawErr;
+        }
       }
-
-      const result = await generateRaw(config);
-      const text = typeof result === 'string' ? result : (result as any).content || '';
       console.info('[wxhl003] 返回长度:', text.length);
 
-      // 无JSON要求，直接返回
       if (!jsonSchema) return text;
 
-      // 有JSON要求：验证格式
       try {
         extractJSON(text);
         return text;
       } catch (_) {
         console.warn('[wxhl003] JSON格式错误，重试...');
         if (attempt < 2) {
-          // 越来越严厉的指令
           const warnings = [
             '【第一次警告】上次返回不是合法JSON。这次必须只输出JSON，不要任何其他内容。',
             '【最后一次警告】绝对只输出 {} 或 [] 包裹的 JSON。不要 markdown。不要解释。不要标题。只要 JSON。',
@@ -434,19 +448,12 @@ export async function aiGenerate(
         throw new Error('AI 连续3次返回了非 JSON 格式。可能此 API 不支持 json_schema。原始回复: ' + text.slice(0, 300));
       }
     } catch (e: any) {
-      lastErr = e.message || String(e);
-      // 「这个 API 不认结构化输出」的错误特征 —— 命中就**去掉 schema 立刻重试**，
-      // 死命令 prompt 与 JSON 提取/校验链路依然兜底。
-      //
-      // ⚠️ 这个判定**必须认全**：早先只认 `400 / Bad Request / invalid`，而
-      // **DeepSeek 的原文是「This response_format type is unavailable now」** ——
-      // 一个都不沾，于是它**带着同样的 schema 连错 3 次**，最后把「模型返回不合法 JSON」
-      // 抛给玩家（实测反馈：用 ds 当 API 老是报非法 json，换别的模型却好好的）。
-      // 降级本身是无害的（只是不再请求结构化输出），所以宁可宽一点。
-      if (jsonSchema && !schema已降级 && 结构化输出被拒(lastErr)) {
+      lastErr = e?.message || String(e);
+      if (e?.__wxhlFatal || e?.__wxhlStatus === 401 || e?.__wxhlStatus === 403) break;
+      if (jsonSchema && !schema已降级 && (结构化输出被拒(lastErr) || /\b422\b|json_schema|additionalProperties/i.test(lastErr))) {
         console.warn('[wxhl003] API 拒收结构化 schema, 降级为纯提示词重试:', lastErr.slice(0, 200));
         schema已降级 = true;
-        端点拒收过子schema.add(端点键(cfg)); // 记一笔：下次调这个端点**直接不带 schema**
+        端点拒收过子schema.add(端点键(cfg));
         continue;
       }
       if (attempt < 2 && !jsonSchema) {
@@ -3253,7 +3260,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       return false;
     }
     try {
-      await navigator.clipboard.writeText(原文);
+      await copyText(原文);
       toastr.success('生成原文已复制');
       return true;
     } catch (e: any) {
@@ -3774,33 +3781,26 @@ export const useSettlementStore = defineStore('settlement', () => {
       const 计算结果 = computeSettlement(
         {
           评价等级,
-          击杀: { 精英: 0, BOSS: 0, 隐藏BOSS: 0 },
+          击杀: parseBattleRecord(c.当前副本任务?.主线任务?.说明),
           副本天数,
           基础EXP汇总: 基础.EXP,
           基础UP汇总: 基础.UP,
-          // 资格分的「支线+5/条」用**变量里 `状态` 为 已完成 的支线条数**（见 SettlementInputs 的注释）
+          锁定RP汇总: 基础.RP,
+          使用锁定RP: 基础.有锁定RP,
           完成的支线数: 完成支线数,
-          // 隐藏项与成就项**只计变量里真的存在的条目**（与 `汇总基础奖励` 同口径）——
-          // 名单现在本就来自变量, 这道过滤是留着防「将来名单又从哪里读回来」的闸门
           隐藏任务数: 存在条目数(
             快照.隐藏任务清单,
             完成清单.filter(x => x.类别 === '隐藏任务').map(x => x.名称),
           ),
           成就星数: 星数,
           天赋试炼次数: 0,
-          // 只用于第六步 PEXP 的「每条掷 50~100」；用户定稿「职业专属支线直接无视」→ 恒 0
           职业专属支线条数: 0,
           CR: 快照.当前CR,
-          // 下面两项不在 SettlementSnapshot 里, 从 `契约者` 另读。
-          // 阶位与旧周期**都不做兜底**（不写 `?? '一阶'` / `|| 1`）: 缺失/不可识别时让 computeSettlement
-          // 抛错并在 UI 上点名, 否则会静默按 ×1 / 周期 1 算（五阶真实是 ×5, 写进存档的最终 EXP/UP 会差 5 倍）。
           阶位: 取文本(c.头部?.阶位),
           旧周期: 取数字(c.赛季信息?.当前副本周期),
-          // 旧资格分（写入「它 + 本次」）与现实日期都在快照里 —— 快照字段缺失由 buildSettlementWrites 的入口守卫挡住
           旧资格分: 快照.旧资格分,
-          // ⚠️ 是 `当前现实日期`（日期）而不是 `当前现实时间`（时刻 `凌晨00:01`）:
-          // 后者喂给「加天数」会恒返回空串, 现实日期于是永不更新、面板还照印「格式无法识别」。
           现实日期: 快照.当前现实日期,
+          现实时间: 快照.当前现实时间,
         },
         rollDie,
       );
@@ -3895,6 +3895,36 @@ export const useSettlementStore = defineStore('settlement', () => {
       const 掉落 = validateDrops(原始掉落);
 
       预览.掉落物品 = 掉落 as any;   // 重跑即整块替换 = 重掷物品
+      const dropWarn = (() => {
+        const missing: string[] = [];
+        const norm = (s: unknown) => String(s ?? '').replace(/[《》「」【】\s]/g, '');
+        const dropNames = (掉落 as any[]).map(d => norm(d?.名称));
+        for (const item of 预览.完成清单 ?? []) {
+          const m = /【[^】]*】[^：:+]+[：:]\s*([^\n+]+)/.exec(String(item?.奖励 ?? ''));
+          if (!m) continue;
+          const expected = m[1].trim();
+          const expectedNorm = norm(expected);
+          if (expectedNorm && !dropNames.some(n => n === expectedNorm || n.includes(expectedNorm) || expectedNorm.includes(n))) {
+            missing.push(expected);
+          }
+        }
+        const emptyEquip = (掉落 as any[])
+          .filter(
+            d =>
+              typeof d?.类型 === 'string' &&
+              ['武器', '防具', '饰品'].includes(d.类型) &&
+              Object.keys(d?.效果 ?? {}).length === 0,
+          )
+          .map(d => d.名称);
+        const parts: string[] = [];
+        if (missing.length) parts.push('疑似漏发物品：' + missing.join('、'));
+        if (emptyEquip.length) parts.push('装备效果为空：' + emptyEquip.join('、'));
+        return parts.join('；');
+      })();
+      if (dropWarn) {
+        lastError.value = '⚠️ 阶段二核对提醒：' + dropWarn + '（建议点「重新结算」重掷后再写入存档）';
+        toastr?.warning?.(lastError.value);
+      }
       const 判定 = 由预览组装判定(预览);
       预览.面板 = assembleSettlementPanel(预览.计算结果, 判定, 预览.快照);
       预览.结算空间提示词 = buildSettlementEnterPrompt(预览.计算结果, 判定, 预览.快照);

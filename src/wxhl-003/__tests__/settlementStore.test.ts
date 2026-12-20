@@ -56,7 +56,7 @@ let 存档: any;
 /** 本文件挂到 globalThis 上的构建期全局（照原值还原, 见 afterEach） */
 const 桩键 = [
   'Mvu', 'waitGlobalInitialized', 'getCurrentMessageId', 'toastr', '$', 'triggerSlash',
-  'getVariables', 'generateRaw',
+  'getVariables', 'generateRaw', 'fetch',
 ] as const;
 let 原值: Record<string, unknown> = {};
 
@@ -82,6 +82,8 @@ beforeEach(() => {
   // 两者都是 spy, 好让「阶段一不发 AI 请求」能被正面断言而不是靠"没报错"倒推。
   (globalThis as any).getVariables = () => ({ stat_data: { 契约者: 契约者变量 } });
   (globalThis as any).generateRaw = vi.fn(async () => '{"掉落物品":[]}');
+  // 模拟直连受 CORS 限制，走回退 generateRaw 路径（避免测试发起真实 DNS/网络请求）
+  (globalThis as any).fetch = vi.fn(async () => { throw new TypeError('fetch failed'); });
 });
 
 // 这些桩是本文件**私有**的: 用完必须还原。vitest 默认 `isolate: true` 时它们不会泄漏,
@@ -298,8 +300,8 @@ describe('结算两阶段 · 阶段一纯脚本 / 阶段二只生成物品', () 
     expect(p.计算结果.最终EXP).toBe(Math.round(750 * 1.0 * 1.5 * 3));   // C 级 ×1.0, CR5→关注 ×1.5, 三阶 ×3
     expect(p.计算结果.最终UP).toBe(Math.round(380 * 1.0 * 1.5 * 3));
     expect(p.计算结果.新周期).toBe(4);
-    // 副本天数来自变量的 `客观时间: '3天'` → 现实日期 +3 天（天数解析真的接进了算术）
-    expect(p.计算结果.新现实日期).toBe('2025年5月13日');
+    // 副本天数来自变量的 `客观时间: '3天'`，按 24:1 换算为 +3 现实小时（凌晨00:01 未跨日 → 仍为 5月10日）
+    expect(p.计算结果.新现实日期).toBe('2025年5月10日');
     // 5) 中间态: 物品 / 面板 / 提示词都还没有 —— 它们要等阶段二
     expect(p.掉落物品).toBeNull();
     expect(p.面板).toBeNull();
@@ -475,5 +477,36 @@ describe('掉落归一先于校验（评审修复）', () => {
     expect(掉[0].主属性).toBe('STR');
     expect(掉[0].主属性加成).toBe(3);
     expect(掉[0].效果).toEqual({ 流血: '持续掉血' });
+  });
+
+  it('奖励原文含物品而 AI 未生成足够掉落时发出警告，且装备空效果也会提醒', async () => {
+    const warns: string[] = [];
+    (globalThis as any).toastr = { success: () => {}, error: () => {}, info: () => {}, warning: (m: string) => warns.push(m) };
+    const 带物品变量 = JSON.parse(JSON.stringify(契约者变量));
+    带物品变量.当前副本任务.主线任务.奖励 = '250 UP + 500 EXP + 【金色】武器：断罪之刃';
+    带物品变量.当前副本任务.副本成就.初见.奖励 = '20 UP + 40 EXP + 2 RP + 【紫色】消耗品：灵泉';
+    (globalThis as any).getVariables = () => ({ stat_data: { 契约者: 带物品变量 } });
+
+    const store = useSettlementStore();
+    useForumStore().settings.primary = { url: 'http://test', apiKey: 'k', model: 'm', timeout: 1, maxRetries: 0 };
+    expect(store.computeSettlementStage1()).toBe(true);
+    // 只有 1 件装备且效果为空对象，少于 2 条含物品奖励
+    (globalThis as any).generateRaw = vi.fn(async () =>
+      JSON.stringify({
+        掉落物品: [
+          {
+            名称: '断罪之刃', 类型: '武器', 品质: '金色', 阶位: '二阶', 穿戴门槛: '二阶',
+            强化等级: 0, 伤害骰: '1d8', 倍率: 1.2,
+            主属性: 'STR', 主属性加成: 3, 副属性: '无', 副属性加成: 0,
+            装备防御: 0, 装备闪避: 0, 负重: 3,
+            效果: {}, 数量: 1,
+          },
+        ],
+      }),
+    );
+    expect(await store.generateItems()).toBe(true);
+    expect(store.lastError).toContain('疑似漏发');
+    expect(store.lastError).toContain('效果为空');
+    expect(warns.length).toBe(1);
   });
 });

@@ -115,11 +115,17 @@ export interface SettlementInputs {
   /** 当前的副本周期, **1~10 的整数**（规则第十一步: +1, 超 10 归 1）。缺失/越界一律抛错, 不静默兜底 */
   旧周期: number;
   旧资格分: number;
+  /** 锁定在任务/成就奖励原文里的 RP 汇总（存在时直接使用，不再二次随机掷骰） */
+  锁定RP汇总?: number;
+  /** 奖励原文中是否出现过锁定 RP */
+  使用锁定RP?: boolean;
   /**
    * 结算前的**现实日期**（= 快照的 `当前现实日期`, 格式 `2025年5月10日`）。
    * ⚠️ 不是快照的 `当前现实时间` —— 那个是**时刻**（`凌晨00:01`）, 喂进来 `加天数` 只会恒返回空串。
    */
   现实日期: string;
+  /** 结算前的现实时刻（如 `下午15:30` / `凌晨00:01`），按 24:1 换算跨日 */
+  现实时间?: string;
 }
 
 /** 算术的全部产物（面板与写入清单都只读它） */
@@ -171,91 +177,96 @@ function 阶数(阶位: string): number {
   return n + 1;
 }
 
-/** 现实日期字符串 `2025年5月10日` 加 N 天; 格式不认识返回空串（不猜） */
-function 加天数(日期: string, 天数: number): string {
+/** 从主线说明中解析【战绩 精英X 首领Y 隐藏Z】 */
+export function parseBattleRecord(desc: unknown): { 精英: number; BOSS: number; 隐藏BOSS: number } {
+  const text = String(desc ?? '');
+  const block = /【\s*战绩([^】]+)】/.exec(text)?.[1] ?? '';
+  const hidden = block.match(/隐藏(?:BOSS|首领)?\s*[:：x×]?\s*(\d+)/i);
+  const rest = block.replace(/隐藏(?:BOSS|首领)?\s*[:：x×]?\s*\d+/gi, '');
+  const elite = rest.match(/精英\s*[:：x×]?\s*(\d+)/);
+  const boss = rest.match(/(?:首领|常规BOSS|BOSS)\s*[:：x×]?\s*(\d+)/i);
+  return {
+    精英: elite ? Math.max(0, Number(elite[1]) || 0) : 0,
+    BOSS: boss ? Math.max(0, Number(boss[1]) || 0) : 0,
+    隐藏BOSS: hidden ? Math.max(0, Number(hidden[1]) || 0) : 0,
+  };
+}
+
+/** 现实日期按 24:1 换算推进（副本 1 天 = 现实 1 小时）；格式不认识返回空串 */
+function 加天数(日期: string, 天数: number, 现实时间?: string): string {
   const m = /^(\d+)年(\d+)月(\d+)日$/.exec((日期 ?? '').trim());
   if (!m) return '';
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 天数));
+  const days = Math.max(0, Number(天数) || 0);
+  let baseMinutes = 0;
+  const timeStr = String(现实时间 ?? '');
+  const tm = /(\d{1,2})\s*[:：]\s*(\d{2})/.exec(timeStr);
+  if (tm) {
+    let h = Number(tm[1]);
+    const min = Number(tm[2]);
+    if (/(?:下午|傍晚|晚上)/.test(timeStr) && h >= 1 && h < 12) h += 12;
+    else if (/凌晨/.test(timeStr) && h === 12) h = 0;
+    baseMinutes = 60 * h + min;
+  }
+  const addRealDays = Math.floor((baseMinutes + 60 * days) / 1440);
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + addRealDays));
   return `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月${d.getUTCDate()}日`;
 }
 
-/**
- * 全部算术。
- *
- * @param 掷 掷骰函数（默认 dice.ts 的 rollDie）。**以参数注入是为了可单测** ——
- *           RP 有个区间来源要掷, 不注入就没法写断言。
- */
+/** 全部算术（对齐世界书 uid=64《副本结算》规则） */
 export function computeSettlement(
   输入: SettlementInputs,
   掷: (面数: number) => number = rollDie,
 ): SettlementComputed {
-  // ── F 级守卫（规则第一步/第七节）────────────────────────────────────
-  // 主线失败 = 抹杀, 不进入结算。设计把守卫放在 store, 这里再挡一道: 否则 store 一旦漏掉,
-  // 本函数会「正常」返回一份看着像模像样的结算（评价倍率只管 EXP/UP/PEXP, RP 与资格分
-  // 照算）, 于是静默地写进存档一半、且不可逆。
   if (输入.评价等级 === 'F') throw new Error('主线失败 = 抹杀，不进入结算流程');
 
-  // ── 资格分（规则第二步）──────────────────────────────────────────────
+  // ── 资格分（规则第二步，S/A 评价 75 分保底）──────────────────────────
   const 评价分表: Record<string, number> = { S: 50, A: 35, B: 20, C: 10, D: 0, F: 0 };
-  const 资格分_评价 = 评价分表[输入.评价等级] ?? 0;
+  let 资格分_评价 = 评价分表[输入.评价等级] ?? 0;
   const 资格分_击杀 =
     输入.击杀.精英 * 5 + 输入.击杀.BOSS * 15 + 输入.击杀.隐藏BOSS * 30;
-  // 任务分的「支线+5/条」用 完成的支线数（= AI 报告的 `完成的支线`.length, 由调用方摊平成数字）。
-  // **不是**职业专属支线条数 —— 规则原文第二步的「条」指本次完成的所有支线（见 Ruling 9）。
-  //
-  // 成就项取 `成就星数.length`、隐藏项取 `隐藏任务数` —— 两者都由调用方先按**变量里真的存在**
-  // 过滤过（`成就星数` / `存在条目数`）。否则 AI 多报一个不存在的名字时, 它的奖励在 `汇总基础奖励`
-  // 里按 0 计、UI 明说「按 0 计」, 资格分却照样 +10 / +20 —— 同一份名单两处口径打架。
   const 资格分_任务 =
     输入.完成的支线数 * 5 + 输入.隐藏任务数 * 20 + 输入.成就星数.length * 10;
-  const 资格分_本次 = 资格分_评价 + 资格分_击杀 + 资格分_任务;
+  let 资格分_本次 = 资格分_评价 + 资格分_击杀 + 资格分_任务;
+  if ((输入.评价等级 === 'S' || 输入.评价等级 === 'A') && 资格分_本次 < 75) {
+    资格分_评价 += 75 - 资格分_本次;
+    资格分_本次 = 75;
+  }
 
   // ── 倍率（规则第三、四步）────────────────────────────────────────────
   const 评价倍率 = 评价倍率表[输入.评价等级] ?? 0;
-  // 按「结算前」的 CR 查表。**区间判, 不是 Math.floor** —— 见 crTable:CR表 的注释
-  // （floor 在 4.1~4.9 / 6.1~6.9 / 8.1~8.9 三处会落到低一档）。
-  // 态度与倍率都从表里来, 这里不再另写一份字符串。
   const 档 = CR区间(输入.CR);
   const 位阶修正 = 阶数(输入.阶位);
 
   const 最终EXP = Math.round(输入.基础EXP汇总 * 评价倍率 * 档.结算倍率 * 位阶修正);
   const 最终UP = Math.round(输入.基础UP汇总 * 评价倍率 * 档.结算倍率 * 位阶修正);
 
-  // ── RP（规则第五步）──────────────────────────────────────────────────
-  // 「掷 1~N」就是 掷(N)（rollDie(3) 返回 1~3）。成就的 RP 直接等于星数, 不掷。
-  // 下限不是 1 的来源要平移: `下限 + 掷(上限-下限+1) - 1` —— 隐藏BOSS 的 2~4
-  // 是 `2 + 掷(3) - 1`, **不是** 掷(4)（掷(4) 的下限是 1, 与规则原文「2~4」和
-  // 测试「掷 1 时取下限 = 2」都不符）。
+  // ── RP（规则第五步：S+4/A+2/B+1；优先采用锁定 RP；隐藏 BOSS 当场发放不重加）
   let RP = 0;
-  RP += 输入.隐藏任务数 * 掷(3);
-  RP += 输入.成就星数.reduce((和, 星) => 和 + 星, 0);
-  if (输入.评价等级 === 'S') RP += 3;
-  RP += 输入.击杀.隐藏BOSS * (2 + 掷(3) - 1);
-  RP += 输入.天赋试炼次数 * 掷(2);
-  // 炼狱通关附加。**不用 `CR区间(输入.CR).态度 === '炼狱'` 去比字符串**: CR 由卡 clamp 在
-  // 1~10, 而炼狱档恰好就是 `CR = 10`（表里上界 10.0 的那一档）, 所以这一条等价于炼狱判定,
-  // 同时避免在结算里再引入一处「炼狱」字面量。
+  RP += ({ S: 4, A: 2, B: 1, C: 0, D: 0, F: 0 } as Record<string, number>)[输入.评价等级] ?? 0;
+  if (typeof 输入.锁定RP汇总 === 'number' && (输入.使用锁定RP || 输入.锁定RP汇总 > 0)) {
+    RP += 输入.锁定RP汇总;
+  } else {
+    RP += 输入.隐藏任务数 * 掷(3);
+    RP += 输入.成就星数.reduce((和, 星) => 和 + 星, 0);
+  }
+  RP += 2 * 输入.天赋试炼次数;
   if (输入.CR >= 10) RP += 掷(3);
 
-  // ── PEXP（规则第六步）────────────────────────────────────────────────
-  // 每条职业专属支线掷 50~100: 掷(51) 返回 1~51, 减 1 后加 50 = 50~100。
-  // 注意**不是** `50 + 掷(50)`（那是 51~100）。
+  // ── PEXP（规则第六步：Math.floor((100 + 支线PEXP) * 评价倍率)）──────
   let 支线PEXP = 0;
   for (let i = 0; i < 输入.职业专属支线条数; i++) 支线PEXP += 50 + 掷(51) - 1;
-  const PEXP = Math.round((100 + 支线PEXP) * 评价倍率);
+  const PEXP = Math.floor((100 + 支线PEXP) * 评价倍率);
 
-  // ── CR 变动（规则第十步）─────────────────────────────────────────────
-  const CR变动表: Record<string, number> = { S: 0.5, A: 0.3, B: 0, C: 0, D: -0.5, F: 0 };
+  // ── CR 变动（规则第十步：C:-0.5 / D:-1.0；进本即 CR>=10 通关炼狱才回调至 3.0）
+  const CR变动表: Record<string, number> = { S: 0.5, A: 0.3, B: 0, C: -0.5, D: -1, F: 0 };
   const CR变动 = CR变动表[输入.评价等级] ?? 0;
-  let 更新后CR = 输入.CR + CR变动;
-  if (更新后CR >= 10) 更新后CR = 3;                   // 上限 10: 达到即回调至 3
-  更新后CR = Math.min(10, Math.max(1, 更新后CR));      // 再 clamp 到 1~10
+  const 更新后CR =
+    输入.CR >= 10
+      ? 3
+      : Math.min(10, Math.max(1, Math.round(10 * (输入.CR + CR变动)) / 10));
   const 更新后回廊态度 = CR区间(更新后CR).态度;
 
   // ── 周期 / 时间 / 资格分累加（规则第十一步）──────────────────────────
-  // 与 `阶数` 同一道口径: 缺失/越界一律抛错, 绝不 `|| 1` 静默按「周期 1」算 ——
-  // 那会让玩家与存档都拿到一个「像真的」的新周期（规律是「当前周期 + 1, 超 10 归 1」,
-  // 于是 3 → 4 变成 3 → 1 之类的错值, 而画面上看不到任何异常）。
   if (!Number.isInteger(输入.旧周期) || 输入.旧周期 < 1) {
     throw new Error(
       '副本周期无法识别, 不能结算（赛季信息.当前副本周期 请写成 1~10 的整数）: ' + JSON.stringify(输入.旧周期),
@@ -285,7 +296,7 @@ export function computeSettlement(
     更新后回廊态度,
     新周期,
     新资格分: 输入.旧资格分 + 资格分_本次,
-    新现实日期: 加天数(输入.现实日期, 输入.副本天数),
+    新现实日期: 加天数(输入.现实日期, 输入.副本天数, 输入.现实时间),
   };
 }
 
@@ -368,40 +379,31 @@ export interface SettlementSnapshot {
 }
 
 /** `汇总基础奖励` 的产物。`未找到` 是 AI 报告了、但变量里没有的键名 */
-export interface 基础奖励汇总 { EXP: number; UP: number; 未找到: string[] }
+export interface 基础奖励汇总 { EXP: number; UP: number; RP: number; 有锁定RP: boolean; 未找到: string[] }
 
-/**
- * 决定「哪些任务的奖励计入本次结算」：主线 + 报告完成的支线 / 隐藏任务 / 成就。
- *
- * 分工: **完成名单由调用方给**（2026-09-25 改后由 store 从变量的 `状态` 推出, 见 `组装完成清单`;
- * 此前是 AI 报的）, 数值一律以变量里的 `奖励` 原文为准。
- * 世界事件不计入（它的 `奖励` 字段存的是「影响」文本, 不是数值）。
- *
- * - 名单里出现了变量里没有的键名 → 记进 `未找到` 并**以 0 计**（不抛错, 由调用方在画面/提示里展示）
- * - 变量里**存在**的奖励文本解析失败 → **抛错**（绝不静默当 0, 那会让玩家少拿奖励而无人察觉）
- */
 export function 汇总基础奖励(快照: SettlementSnapshot, ai: SettlementGenResult): 基础奖励汇总 {
   const 表 = 快照.任务奖励 ?? {};
   const 计入 = ['主线', ...(ai.完成的支线 ?? []), ...(ai.完成的隐藏任务 ?? []), ...(ai.达成的成就 ?? [])];
   const 未找到: string[] = [];
   let EXP = 0;
   let UP = 0;
+  let RP = 0;
+  let 有锁定RP = false;
   for (const 名 of 计入) {
     const 原文 = 表[名];
-    // 只判 `undefined` 而不交给 parseRewardText —— 它把 `''` 与 `undefined` 都当「没有奖励」返回 0,
-    // 于是「键名不存在」与「这条任务真的没奖励」会被混成一个静默的 0（主线少算一笔是看不出来的）
     if (原文 === undefined) { 未找到.push(名); continue; }
     const 数 = (() => {
       try { return parseRewardText(原文); }
       catch (e: any) {
-        // 带上任务名, 否则玩家只知道「格式无法解析」却不知道是哪一条任务的 `奖励`
         throw new Error(`任务「${名}」的奖励文本无法解析: ${e?.message ?? e}`);
       }
     })();
     EXP += 数.EXP;
     UP += 数.UP;
+    RP += 数.RP;
+    if (数.RP > 0) 有锁定RP = true;
   }
-  return { EXP, UP, 未找到 };
+  return { EXP, UP, RP, 有锁定RP, 未找到 };
 }
 
 /**

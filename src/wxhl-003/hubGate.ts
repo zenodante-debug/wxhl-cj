@@ -6,6 +6,8 @@
 // facilityInfo 管「开进去后按什么设施规则算」（回廊设施加成 / 现实野外简陋），互不冲突。
 // ================================================================
 
+import { readLatestValidMvuData } from './mvuRead';
+
 /** 楼层探测：全局脚本 iframe 无楼层上下文时回退最新楼层（与各 store 的 messageId 逐字一致） */
 function messageId(): number | 'latest' {
   try {
@@ -22,7 +24,13 @@ function messageId(): number | 'latest' {
 export function currentWorld(): string {
   try {
     const mid = messageId();
-    const mvu = Mvu.getMvuData({ type: 'message', message_id: mid });
+    const mvu =
+      mid === 'latest'
+        ? readLatestValidMvuData({
+            isValid: d =>
+              typeof d?.stat_data?.契约者?.当前世界 === 'string' && d.stat_data.契约者.当前世界.trim() !== '',
+          }).data
+        : Mvu.getMvuData({ type: 'message', message_id: mid });
     return String(_.get(mvu, ['stat_data', '契约者', '当前世界'], '现实'));
   } catch (_) {
     return '现实';

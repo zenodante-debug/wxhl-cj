@@ -13,13 +13,21 @@ import imgAgi from './assets/agi.webp?url';
 import imgCon from './assets/cons.webp?url';
 import imgPer from './assets/per.webp?url';
 import { deposit, loadStorage, saveStorage, withdraw, type StorageRoom } from './storage';
-import { 位阶修正值系数, 位阶属性软上限, 位阶档位, 位阶等级上限 } from './tier';
-import { 计算战斗衍生 } from './derivedCombat';
+import { 位阶档位 } from './tier';
 import { editSpan, editText, escapeAttr } from './editable';
 import { canUseHubFacility, HUB_GATE_HINT } from '../hubGate';
 import { joinPath, renderCareerSection, renderResourceTree, renderSpecialStatusList } from './render';
 import { STATUS_NAV_ATTRIBUTES, STATUS_NAV_STORAGE_KEY, normalizeStatusbarNav, sanitizeTreePath } from './navigation';
 import { 剥离成就前缀 } from '../achievementText';
+import { prepareSpecialResources } from './specialResources';
+import {
+  getEntityMode,
+  getRankMultiplier,
+  softCapOf,
+  applyAutoLevelAndDerivedStats,
+  recalcAllEntities,
+} from './autoCalc';
+import { hasContractorData, readLatestValidMvuData, type MvuReadResult } from '../mvuRead';
 
 /** 挂载状态栏到 root 元素，返回卸载函数（附带 pause/resume：收起时只暂停，展开时复用 DOM） */
 export function mountStatusbar(
@@ -45,6 +53,8 @@ export function mountStatusbar(
   let navRenderFrame: number | null = null;
   let navLastSignature = '';
   let updateListener: EventOnReturn | undefined;
+  let extraListeners: EventOnReturn[] = [];
+  let fallbackState: { active: boolean; backSteps: number } = { active: false, backSteps: 0 };
 
   function saveNav(): void {
     try {
@@ -64,14 +74,17 @@ export function mountStatusbar(
     });
   }
 
-  /** 数据签名去重: 变量没变就不重绘（v9 用 [stat_data, UI 状态] 做签名） */
-  function renderIfChanged(vars: any): void {
-    let signature = '';
+  function buildRenderSignature(vars: any, isFallback = false): string {
     try {
-      signature = JSON.stringify(vars?.stat_data ?? null);
+      return (isFallback ? 'fb:' : 'live:') + JSON.stringify(vars?.stat_data ?? null);
     } catch (_) {
-      signature = '';
+      return '';
     }
+  }
+
+  /** 数据签名去重: 变量没变就不重绘（含回退态前缀，流式结束后即便数值无变化也会清掉提示条） */
+  function renderIfChanged(vars: any, isFallback = false): void {
+    const signature = buildRenderSignature(vars, isFallback);
     if (signature && signature === navLastSignature) return;
     navLastSignature = signature;
     scheduleRender();
@@ -133,33 +146,46 @@ export function mountStatusbar(
     }
   }
 
-  /* 最新楼层 MVU 变量（楼内正则版与手机版共用同一数据源） */
+  /* 最新有效楼层 MVU 变量（最新楼层流式输出/尚未更新时自动回退至上一有效楼层，供只读浏览） */
+  function readStatusbarVariables(): MvuReadResult {
+    const res = readLatestValidMvuData();
+    fallbackState = { active: res.isFallback, backSteps: res.backSteps };
+    return res;
+  }
+
   function getAllVariables() {
-    return Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+    return readStatusbarVariables().data;
   }
 
-  /* ==================== 实体类型判定 ==================== */
-  function getEntityMode(entity: any) {
-    const t = String(_.get(entity, '类型', ''));
-    if (t.indexOf('杂兵') >= 0) return 'enemy';
-    if (t.indexOf('精英') >= 0) return 'enemy';
-    if (t.indexOf('BOSS') >= 0 || t.indexOf('boss') >= 0) return 'enemy';
-    return 'player';
+  function updateFallbackBanner(): void {
+    const $banner = $c.find('#sb-fallback-banner');
+    if (!$banner.length) return;
+    if (fallbackState.active) {
+      const floorHint = fallbackState.backSteps === 1 ? '上一楼' : `前 ${fallbackState.backSteps} 楼`;
+      $banner
+        .text(`⏳ 最新楼层变量尚未更新，当前显示${floorHint}存档（只读预览，正文输出完成后自动同步）`)
+        .removeClass('hidden');
+    } else {
+      $banner.addClass('hidden').text('');
+    }
   }
 
-  function getHpFactor(entity: any) {
-    const t = String(_.get(entity, '类型', ''));
-    if (t.indexOf('隐藏BOSS') >= 0 || t.indexOf('隐藏boss') >= 0) return 25;
-    if (t.indexOf('BOSS') >= 0 || t.indexOf('boss') >= 0) return 20;
-    if (t.indexOf('精英') >= 0) return 10;
-    if (t.indexOf('杂兵') >= 0) return 8;
-    return 15;
+  /** 写入路径守卫：仅当最新楼层本身已就绪时允许写入，避免在流式输出中途损坏变量 */
+  function getWritableLatestData(): Mvu.MvuData | null {
+    let data: any = null;
+    try {
+      data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+    } catch (_) {
+      data = null;
+    }
+    if (hasContractorData(data)) return data;
+    const msg = '最新楼层变量尚未更新完成，当前为上一楼只读预览，请待正文输出完成后再修改。';
+    if (typeof toastr !== 'undefined' && toastr?.warning) toastr.warning(msg);
+    else console.warn('[wxhl-statusbar]', msg);
+    return null;
   }
 
-  /* ==================== 位阶（关键词筛选，判定在 statusbar/tier.ts） ==================== */
-  function getRankMultiplier(rankStr: string) {
-    return 位阶修正值系数[位阶档位(rankStr) ?? 0];
-  }
+  /* 实体类型/位阶/自动代算已抽离至 ./autoCalc（供常驻后台与状态栏共享） */
 
   /* ==================== 装备物品判定（字段特征法） ==================== */
   function isEquippableItem(item: any) {
@@ -250,346 +276,15 @@ export function mountStatusbar(
     });
   }
 
-  /* ==================== 实体自动计算 ==================== */
-  function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string) {
-    const entity = _.get(stat_data, basePath);
-    if (!entity) return false;
-
-    /* 变更判定用的前后快照：本函数会在内存里改写大量衍生值（属性修正值 / 属性.加成 / 衍生属性 /
-       生命状态），但原先只有「升级」路径会置 changed —— 而调用点（init 与
-       VARIABLE_UPDATE_ENDED 监听）是**门控写回**的，于是这些改写被整批丢弃，
-       首次载入时表现为 HP 0/0，直到玩家编辑任意字段走无条件写回才落库。 */
-    const 衍生快照 = JSON.stringify([
-      _.get(entity, '属性.属性修正值'),
-      _.get(entity, '属性.加成'),
-      _.get(entity, '衍生属性'),
-      _.get(entity, '状态.生命状态'),
-    ]);
-
-    const isPlayerMode = getEntityMode(entity) === 'player';
-    const hpFactor = getHpFactor(entity);
-    const rankStr = _.get(entity, '头部.阶位', '一阶');
-    let changed = false;
-
-    if (isPlayerMode) {
-      // 位阶档位统一走关键词判定（见 位阶档位）——超脱与各种写法都在那里归一，这里只查表
-      const 档 = 位阶档位(rankStr) ?? 0;
-      const maxLv = 位阶等级上限[档];
-      const softCap = 位阶属性软上限[档];
-
-      _.set(entity, '头部.属性软上限', softCap);
-
-      let exp = Number(_.get(entity, '头部.EXP_当前', 0)) || 0;
-      let reqExp = Number(_.get(entity, '头部.EXP_升级所需', 50)) || 50;
-      let level = Number(_.get(entity, '头部.等级', 1)) || 1;
-      let freePoints = Number(_.get(entity, '属性.未分配属性点', 0)) || 0;
-
-      while (exp >= reqExp && reqExp > 0 && level < maxLv) {
-        exp -= reqExp;
-        level += 1;
-        reqExp = 50 * level;
-        freePoints += 1;
-        changed = true;
-      }
-      if (level >= maxLv && exp > 0) {
-        exp = 0;
-        changed = true;
-      }
-
-      if (changed) {
-        _.set(entity, '头部.EXP_当前', exp);
-        _.set(entity, '头部.EXP_升级所需', reqExp);
-        _.set(entity, '头部.等级', level);
-        _.set(entity, '属性.未分配属性点', freePoints);
-      }
-
-      const pexpThresholds = [0, 50, 80, 120, 170, 230, 300, 380, 470, 570, 99999];
-      const job = _.get(entity, '职业');
-      if (job && job.名称 && job.名称 !== '无') {
-        // PEXP 升级所需前端托管：始终按当前职业等级查阈值，不信存储里的旧值/初始 0（否则一直 0/0、永不升级）
-        const beforeLv = Number(_.get(job, '职业等级', 1)) || 1;
-        const beforePexp = Number(_.get(job, 'PEXP_当前', 0)) || 0;
-        const beforeReq = Number(_.get(job, 'PEXP_升级所需', 0)) || 0;
-        let jobLv = beforeLv;
-        let jobPexp = beforePexp;
-        let jobReq = pexpThresholds[jobLv] ?? 99999;
-
-        while (jobPexp >= jobReq && jobReq > 0 && jobLv < 10) {
-          jobPexp -= jobReq;
-          jobLv++;
-          jobReq = pexpThresholds[jobLv] ?? 99999;
-        }
-        if (jobLv >= 10 && jobPexp > 0) {
-          jobPexp = 0;
-        }
-
-        // 升级了 / 升级所需与当前等级不符（含初始 0/0）都写回，并置外层 changed 让门控写回落库。
-        // 原先只在内部置 jobChanged、从不碰外层 changed，于是「纯 PEXP 变动」会被门控整批丢弃
-        //（玩家拿了经验却不升级、AI 也读不到）。队友（小队成员）走同一 isPlayerMode 分支，一并修好。
-        if (jobLv !== beforeLv || jobPexp !== beforePexp || jobReq !== beforeReq) {
-          _.set(entity, '职业.职业等级', jobLv);
-          _.set(entity, '职业.PEXP_当前', jobPexp);
-          _.set(entity, '职业.PEXP_升级所需', jobReq);
-          changed = true;
-        }
-      }
-    }
-
-    if (basePath === '契约者') {
-      const rp = Number(_.get(entity, '头部.RP_当前', 0)) || 0;
-      const currentArmy = _.get(entity, '头部.军衔', '列兵');
-      const nextRp = Number(_.get(entity, '头部.RP_下一级', 15)) || 15;
-
-      if (rp >= nextRp) {
-        let newArmy = currentArmy;
-        let newNextRp = nextRp;
-        const ranks = ['列兵', '上士', '少尉', '少校', '上校', '准将', '中将', '元帅'];
-        const rpThresholds = [0, 15, 35, 70, 120, 200, 350, 500];
-        let currentIdx = ranks.indexOf(currentArmy);
-        if (currentIdx === -1) currentIdx = 0;
-        for (let i = currentIdx + 1; i < ranks.length; i++) {
-          if (rp >= rpThresholds[i]) {
-            newArmy = ranks[i];
-            newNextRp = i + 1 < rpThresholds.length ? rpThresholds[i + 1] : 9999;
-          } else {
-            break;
-          }
-        }
-        if (newArmy !== currentArmy) {
-          _.set(entity, '头部.军衔', newArmy);
-          _.set(entity, '头部.RP_下一级', newNextRp);
-          changed = true; // 军衔晋升也要落库（与 PEXP 同一个 changed 门控）
-        }
-      }
-
-      const cr = Number(_.get(entity, '头部.CR', 3.0)) || 3.0;
-      const att =
-        cr >= 10 ? '炼狱' : cr >= 9 ? '期待' : cr >= 7 ? '重视' : cr >= 5 ? '关注' : cr >= 3 ? '观察' : '漠视';
-      // 态度由 CR 派生：只有真的变了才写并置 changed（避免无谓的门控写回）
-      if (att !== _.get(entity, '头部.回廊态度', '')) {
-        _.set(entity, '头部.回廊态度', att);
-        changed = true;
-      }
-    }
-
-    /* 装备/职业/天赋/血统属性加成扫描 */
-    let eqBonus: Record<string, number> = { STR: 0, AGI: 0, CON: 0, PER: 0 },
-      eqDef = 0,
-      eqDodge = 0,
-      eqWeight = 0;
-    const slots = ['头部', '躯干', '手部', '下装', '饰品', '主武器', '副武器'];
-
-    slots.forEach(slot => {
-      const eq = _.get(entity, '装备.' + slot, {});
-      const mAttr = _.get(eq, '主属性', ''),
-        mVal = Number(_.get(eq, '主属性加成', 0)) || 0;
-      const sAttr = _.get(eq, '副属性', ''),
-        sVal = Number(_.get(eq, '副属性加成', 0)) || 0;
-      const eqEnchant = Number(_.get(eq, '强化等级', 0)) || 0;
-      if (eqBonus[mAttr] !== undefined) eqBonus[mAttr] += mVal;
-      if (eqBonus[sAttr] !== undefined) eqBonus[sAttr] += sVal;
-      if (slot !== '主武器' && slot !== '副武器' && slot !== '饰品') eqDef += eqEnchant;
-      eqDef += Number(_.get(eq, '装备防御', 0)) || 0;
-      eqDodge += Number(_.get(eq, '装备闪避', 0)) || 0;
-      eqWeight += Number(_.get(eq, '负重', 0)) || 0;
-    });
-
-    const extraHp = Number(_.get(entity, '衍生属性.HP额外加成', 0)) || 0;
-    const extraMp = Number(_.get(entity, '衍生属性.MP额外加成', 0)) || 0;
-    const extraSp = Number(_.get(entity, '衍生属性.耐力额外加成', 0)) || 0;
-    const extraDef = Number(_.get(entity, '衍生属性.防御额外加成', 0)) || 0;
-    const extraDodge = Number(_.get(entity, '衍生属性.闪避额外加成', 0)) || 0;
-    const extraMove = Number(_.get(entity, '衍生属性.移动距离额外加成', 0)) || 0;
-    const extraLoad = Number(_.get(entity, '衍生属性.负重额外加成', 0)) || 0;
-    const extraReduce = Number(_.get(entity, '衍生属性.减伤率额外加成', 0)) || 0;
-    const extraCritRate = Number(_.get(entity, '衍生属性.暴击率额外加成', 0)) || 0;
-    const extraCritMult = Number(_.get(entity, '衍生属性.暴击倍率额外加成', 0)) || 0;
-    const extraActions = Number(_.get(entity, '衍生属性.行动次数额外加成', 0)) || 0;
-    const extraTenacity = Number(_.get(entity, '衍生属性.韧性额外加成', 0)) || 0;
-    const extraPierce = Number(_.get(entity, '衍生属性.穿甲率额外加成', 0)) || 0;
-    const extraMomentum = Number(_.get(entity, '衍生属性.重装势能额外加成', 0)) || 0;
-    const extraTrueDef = Number(_.get(entity, '衍生属性.常驻真实防御额外加成', 0)) || 0;
-
-    const jobMAttr = _.get(entity, '职业.主属性加成.属性', ''),
-      jobMVal = Number(_.get(entity, '职业.主属性加成.值', 0)) || 0;
-    const jobSAttr = _.get(entity, '职业.副属性加成.属性', ''),
-      jobSVal = Number(_.get(entity, '职业.副属性加成.值', 0)) || 0;
-    const jobBonus: Record<string, number> = { STR: 0, AGI: 0, CON: 0, PER: 0 };
-    if (jobBonus[jobMAttr] !== undefined) jobBonus[jobMAttr] += jobMVal;
-    if (jobBonus[jobSAttr] !== undefined) jobBonus[jobSAttr] += jobSVal;
-
-    const tBonusStr = String(_.get(entity, '头部.天赋.属性加成', ''));
-    const tbVal: Record<string, number> = { STR: 0, AGI: 0, CON: 0, PER: 0 };
-    const mAll = tBonusStr.match(/全属性\s*[+加]?\s*(\d+)/);
-    if (mAll) {
-      const v = parseInt(mAll[1]) || 0;
-      tbVal.STR += v;
-      tbVal.AGI += v;
-      tbVal.CON += v;
-      tbVal.PER += v;
-    }
-    const mStr = tBonusStr.match(/(?:力量|STR)\s*[+加]?\s*(\d+)/i);
-    if (mStr) tbVal.STR += parseInt(mStr[1]) || 0;
-    const mAgi = tBonusStr.match(/(?:敏捷|AGI)\s*[+加]?\s*(\d+)/i);
-    if (mAgi) tbVal.AGI += parseInt(mAgi[1]) || 0;
-    const mCon = tBonusStr.match(/(?:体质|体力|CON)\s*[+加]?\s*(\d+)/i);
-    if (mCon) tbVal.CON += parseInt(mCon[1]) || 0;
-    const mPer = tBonusStr.match(/(?:感知|PER)\s*[+加]?\s*(\d+)/i);
-    if (mPer) tbVal.PER += parseInt(mPer[1]) || 0;
-
-    const bloodBonusStr = String(_.get(entity, '头部.血统.属性加成', ''));
-    const bloodVal: Record<string, number> = { STR: 0, AGI: 0, CON: 0, PER: 0 };
-    const bmAll = bloodBonusStr.match(/全属性\s*[+加]?\s*(\d+)/);
-    if (bmAll) {
-      const v = parseInt(bmAll[1]) || 0;
-      bloodVal.STR += v;
-      bloodVal.AGI += v;
-      bloodVal.CON += v;
-      bloodVal.PER += v;
-    }
-    const bmStr = bloodBonusStr.match(/(?:力量|STR)\s*[+加]?\s*(\d+)/i);
-    if (bmStr) bloodVal.STR += parseInt(bmStr[1]) || 0;
-    const bmAgi = bloodBonusStr.match(/(?:敏捷|AGI)\s*[+加]?\s*(\d+)/i);
-    if (bmAgi) bloodVal.AGI += parseInt(bmAgi[1]) || 0;
-    const bmCon = bloodBonusStr.match(/(?:体质|体力|CON)\s*[+加]?\s*(\d+)/i);
-    if (bmCon) bloodVal.CON += parseInt(bmCon[1]) || 0;
-    const bmPer = bloodBonusStr.match(/(?:感知|PER)\s*[+加]?\s*(\d+)/i);
-    if (bmPer) bloodVal.PER += parseInt(bmPer[1]) || 0;
-
-    ['STR', 'AGI', 'CON', 'PER'].forEach(attr => {
-      let base = Number(_.get(entity, '属性.基础.' + attr, 5)) || 5;
-      if (isPlayerMode && base > softCapOf(rankStr)) {
-        base = softCapOf(rankStr);
-        _.set(entity, '属性.基础.' + attr, base);
-      }
-      const customBonus = Number(_.get(entity, '属性.自定义加成.' + attr, 0)) || 0;
-      // 「属性.加成」只放装备/职业/天赋/血统，**不含自定义** —— 与权威 schema 的
-      // 「实际 = 基础 + 加成 + 自定义加成」及 workshop 导出的重算口径一致；
-      // 自定义显式加进「实际」。这样三段显示不重复，且 schema/构筑重算时自定义不会被算两遍。
-      const 结构化加成 = eqBonus[attr] + jobBonus[attr] + tbVal[attr] + bloodVal[attr];
-      _.set(entity, '属性.加成.' + attr, 结构化加成);
-      _.set(entity, '属性.实际.' + attr, base + 结构化加成 + customBonus);
-    });
-
-    const aCon = Number(_.get(entity, '属性.实际.CON', 5)) || 5;
-    const aPer = Number(_.get(entity, '属性.实际.PER', 5)) || 5;
-    const aAgi = Number(_.get(entity, '属性.实际.AGI', 5)) || 5;
-    const aStr = Number(_.get(entity, '属性.实际.STR', 5)) || 5;
-    const bAgi = Number(_.get(entity, '属性.基础.AGI', 5)) || 5;
-    const bCon = Number(_.get(entity, '属性.基础.CON', 5)) || 5;
-    const bStr = Number(_.get(entity, '属性.基础.STR', 5)) || 5;
-    const bPer = Number(_.get(entity, '属性.基础.PER', 5)) || 5;
-
-    const oldHpMax = Number(_.get(entity, '衍生属性.HP_最大', 0)) || 0;
-    const oldMpMax = Number(_.get(entity, '衍生属性.MP_最大', 0)) || 0;
-    const oldSpMax = Number(_.get(entity, '衍生属性.耐力_最大', 0)) || 0;
-
-    const rankMul = getRankMultiplier(rankStr);
-    const conMod = (aCon - 5) * rankMul;
-    const perMod = (aPer - 5) * rankMul;
-    const agiMod = (aAgi - 5) * rankMul;
-    const strMod = (aStr - 5) * rankMul;
-    _.set(entity, '属性.属性修正值', { STR: strMod, AGI: agiMod, CON: conMod, PER: perMod });
-
-    const hpMax = (conMod + 5) * hpFactor + extraHp;
-    const mpMax = perMod * 10 + extraMp;
-    const spMax = (conMod + 5) * 10 + extraSp;
-    _.set(entity, '衍生属性.HP_最大', hpMax);
-    _.set(entity, '衍生属性.MP_最大', mpMax);
-    _.set(entity, '衍生属性.耐力_最大', spMax);
-
-    const defBase = Math.floor((conMod + 5) * 0.2) + extraDef + eqDef;
-    const dodge = Math.floor(10 + agiMod * 0.5 + extraDodge + eqDodge);
-    const move = 5 + agiMod + extraMove;
-    const maxLoad = aStr * 5 + extraLoad;
-
-    _.set(entity, '衍生属性.闪避值', dodge);
-    _.set(entity, '衍生属性.移动距离', move);
-    _.set(entity, '衍生属性.负重_上限', maxLoad);
-    _.set(entity, '衍生属性.负重_当前', eqWeight);
-
-    /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动次数/韧性/穿甲率/重装势能/常驻真实防御）：
-       基础公式由纯函数算，额外加成由正文 AI 写、此处只读合算。
-       注意防御：重装势能「每 1% 加 1% 实际防御」在纯函数内部乘区合成，
-       落库的 衍生属性.防御 是**含势能倍率**的最终值（11.1 口径）。 */
-    const combat = 计算战斗衍生({
-      实际AGI: aAgi,
-      基础AGI: bAgi,
-      基础CON: bCon,
-      基础STR: bStr,
-      基础PER: bPer,
-      防御: defBase,
-      负重kg: eqWeight,
-      减伤率额外加成: extraReduce,
-      暴击率额外加成: extraCritRate,
-      暴击倍率额外加成: extraCritMult,
-      行动次数额外加成: extraActions,
-      韧性额外加成: extraTenacity,
-      穿甲率额外加成: extraPierce,
-      重装势能额外加成: extraMomentum,
-      常驻真实防御额外加成: extraTrueDef,
-    });
-    _.set(entity, '衍生属性.防御', combat.防御);
-    _.set(entity, '衍生属性.减伤率', combat.减伤率);
-    _.set(entity, '衍生属性.暴击率', combat.暴击率);
-    _.set(entity, '衍生属性.暴击倍率', combat.暴击倍率);
-    _.set(entity, '衍生属性.行动次数', combat.行动次数);
-    _.set(entity, '衍生属性.韧性', combat.韧性);
-    _.set(entity, '衍生属性.穿甲率', combat.穿甲率);
-    _.set(entity, '衍生属性.重装势能', combat.重装势能);
-    _.set(entity, '衍生属性.常驻真实防御', combat.常驻真实防御);
-
-    let hpc = Number(_.get(entity, '衍生属性.HP_当前', 0)) || 0;
-    let mpc = Number(_.get(entity, '衍生属性.MP_当前', 0)) || 0;
-    let spc = Number(_.get(entity, '衍生属性.耐力_当前', 0)) || 0;
-
-    if (oldHpMax === 0 && hpMax > 0) hpc = hpMax;
-    if (oldMpMax === 0 && mpMax > 0) mpc = mpMax;
-    if (oldSpMax === 0 && spMax > 0) spc = spMax;
-
-    if (hpMax > oldHpMax && oldHpMax > 0) hpc += hpMax - oldHpMax;
-    if (mpMax > oldMpMax && oldMpMax > 0) mpc += mpMax - oldMpMax;
-    if (spMax > oldSpMax && oldSpMax > 0) spc += spMax - oldSpMax;
-
-    if (hpc > hpMax) hpc = hpMax;
-    if (mpc > mpMax) mpc = mpMax;
-    if (spc > spMax) spc = spMax;
-
-    _.set(entity, '衍生属性.HP_当前', hpc);
-    _.set(entity, '衍生属性.MP_当前', mpc);
-    _.set(entity, '衍生属性.耐力_当前', spc);
-
-    const ratio = hpc / Math.max(hpMax, 1);
-    let lifeState = '健康';
-    if (hpc <= 0) lifeState = '濒死';
-    else if (ratio <= 0.3) lifeState = '重伤';
-    else if (ratio <= 0.7) lifeState = '受伤';
-    _.set(entity, '状态.生命状态', lifeState);
-
-    /* 派生值真的变了才算「有变更」，好让门控写回把上面这些改写落库。
-       该计算是幂等的：写回后第二轮比对相同即返回 false，不会来回抖。 */
-    if (
-      JSON.stringify([
-        _.get(entity, '属性.属性修正值'),
-        _.get(entity, '属性.加成'),
-        _.get(entity, '衍生属性'),
-        _.get(entity, '状态.生命状态'),
-      ]) !== 衍生快照
-    ) {
-      changed = true;
-    }
-
-    return changed;
-  }
-
-  function softCapOf(rankStr: string) {
-    // 与属性派生同一张表（超脱与各种写法由 位阶档位 归一）
-    return 位阶属性软上限[位阶档位(rankStr) ?? 0];
-  }
+  /* applyAutoLevelAndDerivedStats / softCapOf 由 ./autoCalc 导入 */
 
   async function saveVariable(path: string, currentVal: number, newVal: number) {
     try {
-      const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+      const data = getWritableLatestData();
+      if (!data) {
+        populateCharacterData();
+        return;
+      }
       let basePath = '契约者';
       const match = path.match(/^(契约者\.小队\.成员\.[^.]+|契约者\.其他契约者\.[^.]+|契约者\.副本角色\.[^.]+)/);
       if (match) basePath = match[1];
@@ -627,7 +322,11 @@ export function mountStatusbar(
 
   async function saveVariableStr(path: string, currentVal: string, newVal: string) {
     try {
-      const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+      const data = getWritableLatestData();
+      if (!data) {
+        populateCharacterData();
+        return;
+      }
       let basePath = '契约者';
       const match = path.match(/^(契约者\.小队\.成员\.[^.]+|契约者\.其他契约者\.[^.]+|契约者\.副本角色\.[^.]+)/);
       if (match) basePath = match[1];
@@ -663,7 +362,11 @@ export function mountStatusbar(
   /** 删除某个键（清空名字 = 删除该条资源） */
   async function removeKey(parentPath: string, key: string) {
     try {
-      const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+      const data = getWritableLatestData();
+      if (!data) {
+        populateCharacterData();
+        return;
+      }
       const 路径 = joinPath(parentPath, key);
       appendSystemLog(data, `你删除了资源 [${key}]`);
       _.unset(data.stat_data, 路径);
@@ -677,7 +380,11 @@ export function mountStatusbar(
   /** 改名 = 删旧键 + 建新键；与兄弟键重名则提示并不执行 */
   async function renameOrDeleteKey(parentPath: string, oldKey: string, newKey: string) {
     try {
-      const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+      const data = getWritableLatestData();
+      if (!data) {
+        populateCharacterData();
+        return;
+      }
       const parent = _.get(data.stat_data, parentPath, null);
       if (!parent || typeof parent !== 'object') {
         console.warn('[wxhl-statusbar] 找不到资源父对象', parentPath);
@@ -1757,7 +1464,10 @@ export function mountStatusbar(
 
   function populateCharacterData() {
     try {
-      const all_variables = getAllVariables();
+      const readRes = readStatusbarVariables();
+      const all_variables = readRes.data;
+      navLastSignature = buildRenderSignature(all_variables, readRes.isFallback);
+      updateFallbackBanner();
       const d = function (path: string, def: any) {
         return _.get(all_variables, 'stat_data.' + path, def);
       };
@@ -2177,7 +1887,12 @@ export function mountStatusbar(
 
       $c.find('#state-special').html(renderSpecialStatusList(d('契约者.状态.特殊状态', {}), '契约者.状态.特殊状态'));
       $c.find('#state-resources').html(
-        renderResourceTree(d('契约者.特殊资源', {}), '契约者.特殊资源', _ui.expand_subs, '契约者.特殊资源'),
+        renderResourceTree(
+          prepareSpecialResources(d('契约者.特殊资源', {}), d('契约者.通用技能', {})),
+          '契约者.特殊资源',
+          _ui.expand_subs,
+          '契约者.特殊资源',
+        ),
       );
 
       $c.find('#season-num').text(d('契约者.赛季信息.当前赛季', 21));
@@ -2694,25 +2409,23 @@ export function mountStatusbar(
     }
   }
 
-  function recalcAllEntities(stat_data: any) {
-    let changed = false;
-    if (applyAutoLevelAndDerivedStats(stat_data, '契约者')) changed = true;
-    ['小队.成员', '其他契约者', '副本角色'].forEach(container => {
-      const obj = _.get(stat_data, '契约者.' + container, {});
-      Object.keys(obj).forEach(k => {
-        if (applyAutoLevelAndDerivedStats(stat_data, '契约者.' + container + '.' + k)) changed = true;
-      });
-    });
-    return changed;
-  }
+  /* recalcAllEntities 由 ./autoCalc 导入 */
 
   /* ==================== MVU 监听 / 暂停恢复 / 导航恢复 ==================== */
+  function stopUpdateListeners(): void {
+    updateListener?.stop();
+    updateListener = undefined;
+    extraListeners.forEach(l => l.stop());
+    extraListeners = [];
+  }
+
   function bindUpdateListener(): void {
+    stopUpdateListeners();
     try {
       updateListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, async function (vars: any) {
         if (!navMounted || !navActive) return;
         try {
-          if (vars && vars.stat_data) {
+          if (hasContractorData(vars)) {
             if (recalcAllEntities(vars.stat_data)) {
               await Mvu.replaceMvuData(vars, { type: 'message', message_id: 'latest' });
             }
@@ -2720,8 +2433,30 @@ export function mountStatusbar(
         } catch (e) {
           console.error('事件更新失败', e);
         }
-        renderIfChanged(vars);
+        renderIfChanged(vars, false);
       });
+      if (typeof tavern_events !== 'undefined') {
+        const onFloorEvent = () => {
+          if (!navMounted || !navActive) return;
+          const res = readStatusbarVariables();
+          renderIfChanged(res.data, res.isFallback);
+        };
+        if (tavern_events.MESSAGE_RECEIVED) {
+          extraListeners.push(eventOn(tavern_events.MESSAGE_RECEIVED, onFloorEvent));
+        }
+        if (tavern_events.GENERATION_ENDED) {
+          extraListeners.push(eventOn(tavern_events.GENERATION_ENDED, onFloorEvent));
+        }
+        if (tavern_events.CHAT_CHANGED) {
+          extraListeners.push(
+            eventOn(tavern_events.CHAT_CHANGED, () => {
+              if (!navMounted || !navActive) return;
+              navLastSignature = '';
+              scheduleRender();
+            }),
+          );
+        }
+      }
     } catch (e) {
       console.error('事件监听绑定失败', e);
     }
@@ -2734,8 +2469,7 @@ export function mountStatusbar(
     if (navRenderFrame !== null) cancelAnimationFrame(navRenderFrame);
     navRenderFrame = null;
     saveNav();
-    updateListener?.stop();
-    updateListener = undefined;
+    stopUpdateListeners();
   }
 
   /** 重新展开: 补一次最新变量的同步写回, 重绑监听并恢复上次的界面位置 */
@@ -2748,7 +2482,7 @@ export function mountStatusbar(
       if (!navMounted || !navActive) return;
       try {
         const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
-        if (data && data.stat_data && recalcAllEntities(data.stat_data)) {
+        if (hasContractorData(data) && recalcAllEntities(data.stat_data)) {
           await Mvu.replaceMvuData(data, { type: 'message', message_id: 'latest' });
         }
       } catch (error) {
@@ -2867,7 +2601,11 @@ export function mountStatusbar(
   async function attrPlusOne() {
     if (!attrViewing) return;
     try {
-      const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+      const data = getWritableLatestData();
+      if (!data) {
+        populateCharacterData();
+        return;
+      }
       const a = attrViewing;
       const base = Number(_.get(data.stat_data, '契约者.属性.基础.' + a, 5)) || 5;
       const free = Number(_.get(data.stat_data, '契约者.属性.未分配属性点', 0)) || 0;
@@ -2889,7 +2627,7 @@ export function mountStatusbar(
 
     try {
       const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
-      if (data && data.stat_data) {
+      if (hasContractorData(data)) {
         if (recalcAllEntities(data.stat_data)) {
           await Mvu.replaceMvuData(data, { type: 'message', message_id: 'latest' });
         }
@@ -2910,9 +2648,10 @@ export function mountStatusbar(
       try {
         const lastMes = $('.mes').last();
         if (lastMes.attr('is_user') !== 'true' && !(window as any)._mvu_syslog_cleared) {
-          (window as any)._mvu_syslog_cleared = true;
           try {
             const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+            if (!hasContractorData(data)) return;
+            (window as any)._mvu_syslog_cleared = true;
             const logs = _.get(data.stat_data, '系统日志', []);
             if (Array.isArray(logs) && logs.length > 0) {
               _.set(data.stat_data, '系统日志', []);
@@ -3013,6 +2752,7 @@ export function mountStatusbar(
     });
 
     $c.on('click', '.mate-sub-header', function (this: HTMLElement, e: JQuery.Event) {
+      if ($(e.target).closest('.editable-num,.editable-text,.editable-key,input').length) return;
       e.stopPropagation();
       toggleMateSub($(this));
     });
@@ -3046,9 +2786,13 @@ export function mountStatusbar(
     $c.on('click', '.btn-delete-bag', async function (this: HTMLElement, e: JQuery.Event) {
       e.stopPropagation();
       const itemName = $(this).data('itemname');
+      const data = getWritableLatestData();
+      if (!data) {
+        populateCharacterData();
+        return;
+      }
       if (!confirm('【警告】确认从背包中永久删除 [' + itemName + '] 吗？此操作不可逆！')) return;
       try {
-        const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
         _.unset(data.stat_data, '契约者.背包.' + itemName);
         appendSystemLog(data, `你 销毁了背包中的物品: ${itemName}`);
         await Mvu.replaceMvuData(data, { type: 'message', message_id: 'latest' });
@@ -3067,7 +2811,11 @@ export function mountStatusbar(
       }
       const itemName = $(this).data('itemname');
       try {
-        const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+        const data = getWritableLatestData();
+        if (!data) {
+          populateCharacterData();
+          return;
+        }
         const item = _.cloneDeep(_.get(data.stat_data, '契约者.背包.' + itemName));
         if (!item) return;
         const count = Number(item.数量 ?? 1) || 1;
@@ -3090,10 +2838,14 @@ export function mountStatusbar(
       }
       const itemName = $(this).data('itemname');
       try {
+        const data = getWritableLatestData();
+        if (!data) {
+          populateCharacterData();
+          return;
+        }
         const w = withdraw(loadStorage(), itemName);
         if (!w) return;
         const count = Number(w.item.数量 ?? 1) || 1;
-        const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
         const bagPath = '契约者.背包.' + itemName;
         const exist = _.get(data.stat_data, bagPath);
         if (exist) _.set(data.stat_data, bagPath + '.数量', (Number(exist.数量 ?? 1) || 1) + count);
@@ -3135,9 +2887,13 @@ export function mountStatusbar(
       const targetPath = $(this).data('targetpath');
       const displayName = targetPath === '契约者' ? '你' : targetPath.split('.').pop();
 
+      const data = getWritableLatestData();
+      if (!data) {
+        populateCharacterData();
+        return;
+      }
       if (!confirm('确认脱下 ' + displayName + ' [' + slot + '] 的装备吗？')) return;
       try {
-        const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
         const eq = _.cloneDeep(_.get(data.stat_data, targetPath + '.装备.' + slot, {}));
         if (eq.名称 && eq.名称 !== '无') {
           const bagPath = '契约者.背包.' + eq.名称;
@@ -3191,7 +2947,11 @@ export function mountStatusbar(
       if (!slot || !targetPath) return;
 
       try {
-        const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+        const data = getWritableLatestData();
+        if (!data) {
+          populateCharacterData();
+          return;
+        }
         const bagItem = _.cloneDeep(_.get(data.stat_data, '契约者.背包.' + itemName));
         if (!bagItem) return;
 

@@ -33,7 +33,7 @@ describe('parseRewardText', () => {
   });
 });
 
-import { computeSettlement } from '../settlementRules';
+import { computeSettlement, parseBattleRecord } from '../settlementRules';
 
 /** 固定的假骰子: 永远掷出「最大值」, 让断言可写死 */
 const 满骰 = () => (面数: number) => 面数;
@@ -58,13 +58,36 @@ const 基准输入 = {
   现实日期: '2025年5月10日',
 };
 
-describe('computeSettlement · 资格分', () => {
+describe('computeSettlement · 资格分与战绩解析', () => {
   it('评价分 + 击杀分 + 任务分', () => {
     const r = computeSettlement(基准输入, 满骰());
     expect(r.资格分_评价).toBe(50);        // S
     expect(r.资格分_击杀).toBe(2 * 5 + 1 * 15 + 1 * 30);  // 55
     expect(r.资格分_任务).toBe(2 * 5 + 2 * 20 + 3 * 10);   // 80
     expect(r.资格分_本次).toBe(50 + 55 + 80);              // 185
+  });
+
+  it('S/A 评价资格分保底 75 分，B/C/D 不触发保底', () => {
+    const 低分输入 = {
+      ...基准输入,
+      击杀: { 精英: 0, BOSS: 0, 隐藏BOSS: 0 },
+      完成的支线数: 0,
+      隐藏任务数: 0,
+      成就星数: [] as number[],
+    };
+    const rS = computeSettlement({ ...低分输入, 评价等级: 'S' }, 满骰());
+    expect(rS.资格分_本次).toBe(75);
+    expect(rS.资格分_评价).toBe(75);
+    const rA = computeSettlement({ ...低分输入, 评价等级: 'A' }, 满骰());
+    expect(rA.资格分_本次).toBe(75);
+    const rB = computeSettlement({ ...低分输入, 评价等级: 'B' }, 满骰());
+    expect(rB.资格分_本次).toBe(20);
+  });
+
+  it('parseBattleRecord 从主线说明提取【战绩 精英X 首领Y 隐藏Z】', () => {
+    expect(parseBattleRecord('击破核心【战绩 精英3 首领2 隐藏1】完成')).toEqual({ 精英: 3, BOSS: 2, 隐藏BOSS: 1 });
+    expect(parseBattleRecord('【战绩 隐藏BOSS:2 精英×4 常规BOSS：1】')).toEqual({ 精英: 4, BOSS: 1, 隐藏BOSS: 2 });
+    expect(parseBattleRecord('普通主线描述，无战绩块')).toEqual({ 精英: 0, BOSS: 0, 隐藏BOSS: 0 });
   });
 });
 
@@ -103,46 +126,61 @@ describe('computeSettlement · 倍率', () => {
   });
 });
 
-describe('computeSettlement · RP', () => {
-  it('隐藏任务掷满 + 成就按星数 + S级+3 + 隐藏BOSS掷满 + 天赋试炼掷满 + 炼狱附加', () => {
-    // 满骰: 隐藏任务 2×3=6, 成就 1+3+6=10, S级 +3, 隐藏BOSS 1×4=4, 天赋试炼 1×2=2
-    // CR=5 非炼狱 → 附加 0
-    expect(computeSettlement(基准输入, 满骰()).RP).toBe(6 + 10 + 3 + 4 + 2);
+describe('computeSettlement · RP（对齐 uid=64 口径）', () => {
+  it('隐藏任务掷满 + 成就按星数 + S级+4 + 天赋试炼固定×2（不再重复计隐藏BOSS）', () => {
+    // 满骰: 隐藏任务 2×3=6, 成就 1+3+6=10, S级 +4, 天赋试炼 1×2=2
+    expect(computeSettlement(基准输入, 满骰()).RP).toBe(6 + 10 + 4 + 2);
   });
 
-  it('非 S 级没有 +3', () => {
-    expect(computeSettlement({ ...基准输入, 评价等级: 'A' }, 满骰()).RP).toBe(6 + 10 + 4 + 2);
+  it('评价档位 RP 奖励: S+4 / A+2 / B+1 / C+0 / D+0', () => {
+    expect(computeSettlement({ ...基准输入, 评价等级: 'A' }, 满骰()).RP).toBe(6 + 10 + 2 + 2);
+    expect(computeSettlement({ ...基准输入, 评价等级: 'B' }, 满骰()).RP).toBe(6 + 10 + 1 + 2);
+    expect(computeSettlement({ ...基准输入, 评价等级: 'C' }, 满骰()).RP).toBe(6 + 10 + 0 + 2);
+    expect(computeSettlement({ ...基准输入, 评价等级: 'D' }, 满骰()).RP).toBe(6 + 10 + 0 + 2);
   });
 
-  it('炼狱(CR=10) 才有通关附加', () => {
-    expect(computeSettlement({ ...基准输入, CR: 10 }, 满骰()).RP).toBe(6 + 10 + 3 + 4 + 2 + 3);
+  it('炼狱(CR=10) 才有通关附加 +3', () => {
+    expect(computeSettlement({ ...基准输入, CR: 10 }, 满骰()).RP).toBe(6 + 10 + 4 + 2 + 3);
   });
 
   it('掷 1 时取下限', () => {
-    // 隐藏 2×1=2, 成就 10, S级 3, 隐藏BOSS 1×2=2, 天赋试炼 1×1=1
-    expect(computeSettlement(基准输入, 壹骰()).RP).toBe(2 + 10 + 3 + 2 + 1);
+    // 隐藏 2×1=2, 成就 10, S级 4, 天赋试炼 1×2=2
+    expect(computeSettlement(基准输入, 壹骰()).RP).toBe(2 + 10 + 4 + 2);
+  });
+
+  it('有锁定 RP 时直接使用锁定汇总，不再二次随机掷骰', () => {
+    const rMin = computeSettlement({ ...基准输入, 使用锁定RP: true, 锁定RP汇总: 7, CR: 10 }, 壹骰());
+    // 锁定RP 7 + S级 4 + 天赋试炼 2 + 炼狱(壹骰=1) = 14
+    expect(rMin.RP).toBe(7 + 4 + 2 + 1);
+    const rMax = computeSettlement({ ...基准输入, 使用锁定RP: true, 锁定RP汇总: 7, CR: 10 }, 满骰());
+    // 锁定RP 7 + S级 4 + 天赋试炼 2 + 炼狱(满骰=3) = 16
+    expect(rMax.RP).toBe(7 + 4 + 2 + 3);
   });
 });
 
 describe('computeSettlement · PEXP', () => {
-  it('(100 + Σ掷50~100) × 评价倍率', () => {
+  it('Math.floor((100 + Σ掷50~100) × 评价倍率)', () => {
     // 满骰: 2 条 × 100 = 200 → (100+200) × 2.0 = 600
     expect(computeSettlement(基准输入, 满骰()).PEXP).toBe(600);
     // 壹骰: 2 条 × 50 = 100 → (100+100) × 2.0 = 400
     expect(computeSettlement(基准输入, 壹骰()).PEXP).toBe(400);
+    // 向下取整验证: (100 + 51) × 0.7 = 105.7 → 105
+    const rFloor = computeSettlement({ ...基准输入, 评价等级: 'D', 职业专属支线条数: 1 }, () => 2);
+    expect(rFloor.PEXP).toBe(105);
   });
 });
 
 describe('computeSettlement · CR / 周期 / 时间 / 资格分', () => {
-  it('CR 变动与回廊态度', () => {
+  it('CR 变动与回廊态度（C:-0.5, D:-1）', () => {
     expect(computeSettlement({ ...基准输入, 评价等级: 'S', CR: 5 }, 满骰()).更新后CR).toBe(5.5);
     expect(computeSettlement({ ...基准输入, 评价等级: 'B', CR: 5 }, 满骰()).CR变动).toBe(0);
-    expect(computeSettlement({ ...基准输入, 评价等级: 'D', CR: 5 }, 满骰()).更新后CR).toBe(4.5);
+    expect(computeSettlement({ ...基准输入, 评价等级: 'C', CR: 5 }, 满骰()).更新后CR).toBe(4.5);
+    expect(computeSettlement({ ...基准输入, 评价等级: 'D', CR: 5 }, 满骰()).更新后CR).toBe(4);
   });
 
-  it('CR 达到或超过 10 时回调至 3', () => {
+  it('以 CR >= 10 进入炼狱并通关后回调至 3；从 CR < 10 涨满至 10 封顶保留为 10', () => {
     expect(computeSettlement({ ...基准输入, 评价等级: 'S', CR: 10 }, 满骰()).更新后CR).toBe(3);
-    expect(computeSettlement({ ...基准输入, 评价等级: 'S', CR: 9.8 }, 满骰()).更新后CR).toBe(3);
+    expect(computeSettlement({ ...基准输入, 评价等级: 'S', CR: 9.8 }, 满骰()).更新后CR).toBe(10);
   });
 
   it('更新后回廊态度按变动后的 CR 查表', () => {
@@ -156,10 +194,12 @@ describe('computeSettlement · CR / 周期 / 时间 / 资格分', () => {
     expect(computeSettlement({ ...基准输入, 旧周期: 10 }, 满骰()).新周期).toBe(1);
   });
 
-  it('现实日期加上副本天数（含跨月）', () => {
-    expect(computeSettlement({ ...基准输入, 副本天数: 3 }, 满骰()).新现实日期).toBe('2025年5月13日');
-    expect(computeSettlement({ ...基准输入, 现实日期: '2025年5月30日', 副本天数: 3 }, 满骰()).新现实日期).toBe('2025年6月2日');
-    expect(computeSettlement({ ...基准输入, 现实日期: '2025年12月30日', 副本天数: 3 }, 满骰()).新现实日期).toBe('2026年1月2日');
+  it('现实日期按 24:1 换算推进（副本 1 天 = 现实 1 小时，含跨日/跨月/跨年）', () => {
+    expect(computeSettlement({ ...基准输入, 副本天数: 3 }, 满骰()).新现实日期).toBe('2025年5月10日');
+    expect(computeSettlement({ ...基准输入, 副本天数: 3, 现实时间: '晚上10:00' }, 满骰()).新现实日期).toBe('2025年5月11日');
+    expect(computeSettlement({ ...基准输入, 副本天数: 72 }, 满骰()).新现实日期).toBe('2025年5月13日');
+    expect(computeSettlement({ ...基准输入, 现实日期: '2025年5月30日', 副本天数: 72 }, 满骰()).新现实日期).toBe('2025年6月2日');
+    expect(computeSettlement({ ...基准输入, 现实日期: '2025年12月30日', 副本天数: 72 }, 满骰()).新现实日期).toBe('2026年1月2日');
   });
 
   it('现实日期格式不认识时不猜, 返回空串', () => {
@@ -686,12 +726,12 @@ describe('现实日期 与 现实时间是两个字段（跨模块接缝, 终审
     // 于是恒返回 '', `当前时间.现实日期` 永不更新, 面板还恒印「现实日期格式无法识别」
     expect(computeSettlement({ ...基准输入, 现实日期: '凌晨00:01' }, 满骰()).新现实日期).toBe('');
     expect(computeSettlement({ ...基准输入, 现实日期: '00:01' }, 满骰()).新现实日期).toBe('');
-    // 反退化: 同一份输入换成**日期**就必须算得出, 否则上面那句在「加天数恒返回空串」下也绿
-    expect(computeSettlement({ ...基准输入, 现实日期: '2025年5月10日' }, 满骰()).新现实日期).toBe('2025年5月13日');
+    // 反退化: 同一份输入换成**日期**就必须算得出（24:1 下 72 副本天 = +3 现实天）, 否则上面那句在「加天数恒返回空串」下也绿
+    expect(computeSettlement({ ...基准输入, 现实日期: '2025年5月10日', 副本天数: 72 }, 满骰()).新现实日期).toBe('2025年5月13日');
   });
 
   it('面板的现实时间 = 新日期 + 时刻后缀（按整值断言, 不只断前缀）', () => {
-    const c = computeSettlement(基准输入, 满骰());   // 2025年5月10日 + 副本天数 3
+    const c = computeSettlement({ ...基准输入, 副本天数: 72 }, 满骰());   // 2025年5月10日 + 72 副本天 = +3 现实天
     const p = assembleSettlementPanel(c, 假AI, 假快照 as any);
     expect(p).toContain('## 现实时间: 2025年5月13日 凌晨00:01');
     expect(p).not.toContain('现实日期格式无法识别');

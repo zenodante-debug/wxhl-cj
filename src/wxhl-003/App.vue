@@ -23,19 +23,36 @@
 
   <!-- PANEL -->
   <Transition name="panel">
-    <div v-if="expanded" class="panel-overlay" @click.self="collapse">
+    <div
+      v-if="expanded"
+      class="panel-overlay"
+      :class="{ 'desktop-floating': !isMobileView }"
+      @click.self="onOverlayClick"
+    >
       <div
         ref="panelRef"
         class="phone-frame"
-        :class="{ 'sb-open': currentView === 'statusbar' }"
-        :style="[panelAnimStyle, phoneVars]"
+        :class="{
+          'sb-open': isWidePanel,
+          'desktop-floating-frame': !isMobileView,
+          'panel-dragging': isPanelDragging,
+        }"
+        :style="[panelPosStyle, panelAnimStyle, phoneVars]"
+        @mousedown="onPanelFrameMouseDown"
       >
-        <button class="minimize-btn" @click.stop="collapse"><span></span></button>
+        <button class="minimize-btn" @click.stop="collapse" title="收起小手机"><span></span></button>
         <!-- 内容层：字体缩放（zoom）只作用于它，手机框外壳不随之变形 -->
         <div class="phone-content">
-          <div class="status-bar">
-            <span class="status-time">{{ clockTime }}</span
-            ><span class="status-label">◆ 回廊终端 · v2</span>
+          <div
+            class="status-bar"
+            :class="{ 'drag-handle': !isMobileView }"
+            :title="isMobileView ? '' : '按住拖动移动窗口，双击居中'"
+            @mousedown.prevent="onPanelDragStart"
+            @dblclick.stop="recenterPanel"
+          >
+            <span class="status-time">{{ clockTime }}</span>
+            <span v-if="!isMobileView" class="panel-drag-grip" aria-hidden="true"></span>
+            <span class="status-label">◆ 回廊终端 · v2</span>
           </div>
 
         <!-- ============ DESKTOP ============ -->
@@ -212,6 +229,18 @@
                 </div>
                 <span class="app-label">终端设置</span>
                 <span class="app-sub">{{ appSubs.settings }}</span>
+              </div>
+              <div class="app-icon-wrapper" @click="openImprint">
+                <div class="app-icon imprint-icon">
+                  <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.2">
+                    <circle cx="16" cy="16" r="11" />
+                    <path d="M16 1 24 16 16 31 8 16Z M1 16 16 6 31 16 16 26Z" />
+                    <path d="M16 7 20 16 16 25 12 16Z" fill="#bc4844" />
+                    <path d="M16 7 16 17 12 16Z" fill="#ffcf91" stroke="none" />
+                  </svg>
+                </div>
+                <span class="app-label">回廊刻印</span>
+                <span class="app-sub">{{ appSubs.imprint }}</span>
               </div>
             </div>
           </div>
@@ -2468,6 +2497,11 @@
           <GalleryView @close="goDesktop" />
         </div>
 
+        <!-- ============ IMPRINT（回廊刻印） ============ -->
+        <div v-if="currentView === 'imprint'" class="wxhl-imprint-page">
+          <div ref="imprintBodyRef" class="imprint-body"></div>
+        </div>
+
         <!-- ============ STATUSBAR ============ -->
         <div v-if="currentView === 'statusbar'" class="app-page sb-page">
           <div class="app-header">
@@ -2533,6 +2567,20 @@ import {
   type DungeonRuleFieldKey,
 } from './dungeonTagged';
 import { mountStatusbar } from './statusbar/core';
+import { syncMvuAutoCalc } from './statusbar/autoCalc';
+import { readLatestValidMvuData } from './mvuRead';
+import { mountImprint } from './imprint/mount';
+import { copyText } from './clipboard';
+import {
+  type PanelPos,
+  estimatePanelSize,
+  centerPanelPos,
+  clampPanelPos,
+  resolvePanelPos,
+  loadSavedPanelPos,
+  savePanelPos,
+  clearSavedPanelPos,
+} from './panelPosition';
 import { canUseHubFacility, HUB_GATE_HINT } from './hubGate';
 import { pickExchangeApi } from './exchangeBridge';
 import './statusbar/theme.scss';
@@ -2605,8 +2653,10 @@ function isMobileLayout(): boolean {
 // ============ 状态 ============
 const expanded = ref(false);
 const currentView = ref<
-  'desktop' | 'forum' | 'settings' | 'career' | 'dungeon' | 'arena' | 'dungeonRoll' | 'settlement' | 'statusbar' | 'market' | 'crafting' | 'gallery'
+  'desktop' | 'forum' | 'settings' | 'career' | 'dungeon' | 'arena' | 'dungeonRoll' | 'settlement' | 'statusbar' | 'imprint' | 'market' | 'crafting' | 'gallery'
 >('desktop');
+const isWidePanel = computed(() => currentView.value === 'statusbar' || currentView.value === 'imprint');
+const isMobileView = ref(isMobileLayout());
 const settingsPage = ref('');
 const activeThread = ref<ForumThread | null>(null);
 const desktopPage = ref(0);
@@ -2681,6 +2731,37 @@ watch(expanded, v => {
 });
 onUnmounted(teardownStatusbar);
 
+// ============ 回廊刻印页面（Shadow DOM 独立视图，框体展开为宽屏） ============
+const imprintBodyRef = ref<HTMLElement | null>(null);
+let imprintUnmount: (() => void) | null = null;
+async function mountImprintPage() {
+  await nextTick();
+  if (imprintBodyRef.value && !imprintUnmount) {
+    imprintUnmount = mountImprint(imprintBodyRef.value, closeImprint);
+  }
+}
+function teardownImprint() {
+  imprintUnmount?.();
+  imprintUnmount = null;
+}
+function openImprint() {
+  currentView.value = 'imprint';
+  mountImprintPage();
+}
+function closeImprint() {
+  teardownImprint();
+  currentView.value = 'desktop';
+  refreshIdle();
+}
+watch(currentView, v => {
+  if (v !== 'imprint') teardownImprint();
+});
+watch(expanded, v => {
+  if (!v) teardownImprint();
+  else if (currentView.value === 'imprint') mountImprintPage();
+});
+onUnmounted(teardownImprint);
+
 // ============ 桌面待机铭牌 ============
 const idle = reactive({
   name: '---',
@@ -2700,7 +2781,7 @@ const idleSpPct = computed(() => Math.min((idle.spCur / Math.max(idle.spMax, 1))
 function refreshIdle() {
   try {
     if (typeof Mvu === 'undefined') return;
-    const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+    const { data } = readLatestValidMvuData();
     const c = data?.stat_data?.契约者;
     if (!c) return;
     idle.name = c.头部?.姓名 ?? '---';
@@ -2726,17 +2807,37 @@ watch(expanded, v => {
 // 玩一轮正文后桌面就是旧快照、得重载手机才刷新。这里补一条外壳级 MVU 订阅，随变量更新实时重读。
 // 与状态栏自带的监听互不冲突：状态栏那条负责「重算+门控写回」，这条只是只读刷新桌面显示。
 let idleMvuListener: EventOnReturn | undefined;
+let idleExtraListeners: EventOnReturn[] = [];
+function stopIdleListeners() {
+  idleMvuListener?.stop();
+  idleMvuListener = undefined;
+  idleExtraListeners.forEach(l => l.stop());
+  idleExtraListeners = [];
+}
 async function bindIdleMvu() {
   try {
     await waitGlobalInitialized('Mvu');
-    idleMvuListener?.stop();
-    idleMvuListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, () => refreshIdle());
+    await syncMvuAutoCalc();
+    refreshIdle();
+    stopIdleListeners();
+    idleMvuListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, async (vars: any) => {
+      await syncMvuAutoCalc(vars);
+      refreshIdle();
+    });
+    if (typeof tavern_events !== 'undefined') {
+      if (tavern_events.MESSAGE_RECEIVED) {
+        idleExtraListeners.push(eventOn(tavern_events.MESSAGE_RECEIVED, () => refreshIdle()));
+      }
+      if (tavern_events.CHAT_CHANGED) {
+        idleExtraListeners.push(eventOn(tavern_events.CHAT_CHANGED, () => refreshIdle()));
+      }
+    }
   } catch (e) {
     console.warn('[wxhl-003] 待机铭牌 MVU 监听绑定失败:', e);
   }
 }
 onMounted(bindIdleMvu);
-onUnmounted(() => idleMvuListener?.stop());
+onUnmounted(stopIdleListeners);
 
 // ============ 桌面图标状态行 ============
 const appSubs = computed(() => ({
@@ -2752,6 +2853,7 @@ const appSubs = computed(() => ({
   exchange: '低吸高抛，愿赌服输',
   gallery: '回廊群像',
   settlement: '结算空间',
+  imprint: '特质与专长',
   statusbar: idle.name,
 }));
 async function onStartBattle() {
@@ -3081,7 +3183,7 @@ async function onCopyPanel(entry: { panelText?: string }) {  if (!entry?.panelTe
     return;
   }
   try {
-    await navigator.clipboard.writeText(entry.panelText);
+    await copyText(entry.panelText);
     toastr.success('面板文本已复制');
   } catch (e: any) {
     toastr.error('复制失败: ' + (e?.message || e));
@@ -3139,7 +3241,7 @@ async function onCopyEnemyPanel(文本: string) {
     return;
   }
   try {
-    await navigator.clipboard.writeText(文本);
+    await copyText(文本);
     toastr.success('面板文本已复制');
   } catch (e: any) {
     toastr.error('复制失败: ' + (e?.message || e));
@@ -3289,15 +3391,69 @@ const rankedItems = computed(() => {
   return result.slice(0, 10);
 });
 const btnStyle = computed(() => ({ bottom: btnBottom.value + 'px', right: btnRight.value + 'px' }));
+
+// ============ 桌面端小手机展开窗口自由拖动 + 位置记忆 ============
+const savedPanelPos = ref<PanelPos | null>(loadSavedPanelPos());
+const panelLeft = ref(0);
+const panelTop = ref(0);
+const isPanelDragging = ref(false);
+
+function currentPanelSize(): { width: number; height: number } {
+  const vw = getVW();
+  const vh = getVH();
+  const el = panelRef.value;
+  if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+    return { width: el.offsetWidth, height: el.offsetHeight };
+  }
+  return estimatePanelSize(isWidePanel.value, store.settings.phoneScale || 1, vw, vh);
+}
+
+function syncPanelPosition(useEstimated = false) {
+  if (isMobileView.value) return;
+  const vw = getVW();
+  const vh = getVH();
+  const size = useEstimated
+    ? estimatePanelSize(isWidePanel.value, store.settings.phoneScale || 1, vw, vh)
+    : currentPanelSize();
+  const pos = resolvePanelPos(savedPanelPos.value, size.width, size.height, vw, vh);
+  panelLeft.value = pos.left;
+  panelTop.value = pos.top;
+}
+
+function recenterPanel() {
+  if (isMobileView.value) return;
+  const vw = getVW();
+  const vh = getVH();
+  const size = currentPanelSize();
+  const pos = centerPanelPos(size.width, size.height, vw, vh);
+  panelLeft.value = pos.left;
+  panelTop.value = pos.top;
+  savedPanelPos.value = null;
+  clearSavedPanelPos();
+}
+
+const panelPosStyle = computed(() => {
+  if (isMobileView.value) return {};
+  return {
+    left: panelLeft.value + 'px',
+    top: panelTop.value + 'px',
+  };
+});
 const panelAnimStyle = computed(() => (expanded.value ? { transformOrigin: originStr.value } : {}));
 const originStr = computed(() => {
   const vw = getVW(),
     vh = getVH();
-  const pw = vw <= 480 ? vw : vw <= 768 ? 320 : document.documentElement.clientWidth * 0.94;
-  const ph = vw <= 480 ? vh : vw <= 768 ? 600 : document.documentElement.clientHeight * 0.88;
   const btnCX = vw - btnRight.value - 32;
   const btnCY = vh - btnBottom.value - 32;
+  if (!isMobileView.value) {
+    return `${Math.round(btnCX - panelLeft.value)}px ${Math.round(btnCY - panelTop.value)}px`;
+  }
   return `${btnCX}px ${btnCY}px`;
+});
+
+watch([isWidePanel, () => store.settings.phoneScale], () => {
+  if (!expanded.value || isMobileView.value || isPanelDragging.value) return;
+  syncPanelPosition(true);
 });
 const desktopBg = computed(() =>
   store.settings.wallpaper ? { background: `url(${store.settings.wallpaper}) center/cover no-repeat` } : {},
@@ -3454,13 +3610,120 @@ function onTouchEnd() {
   }
 }
 
+// ============ PANEL DRAG（桌面端拖动展开后的手机窗口，支持记忆位置） ============
+let pDragActive = false;
+let pDragMoved = false;
+let pStartX = 0;
+let pStartY = 0;
+let pOriginLeft = 0;
+let pOriginTop = 0;
+let pCurDx = 0;
+let pCurDy = 0;
+let pWidth = 320;
+let pHeight = 640;
+let pFrame: number | null = null;
+
+function flushPanelDrag() {
+  pFrame = null;
+  const el = panelRef.value;
+  if (!el || !pDragMoved) return;
+  el.style.transform = `translate3d(${pCurDx}px,${pCurDy}px,0)`;
+}
+
+function onPanelDragStart(e: MouseEvent) {
+  if (isMobileView.value || pDragActive || e.button !== 0) return;
+  const el = panelRef.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  pWidth = rect.width || currentPanelSize().width;
+  pHeight = rect.height || currentPanelSize().height;
+  pOriginLeft = panelLeft.value;
+  pOriginTop = panelTop.value;
+  pStartX = e.clientX;
+  pStartY = e.clientY;
+  pCurDx = 0;
+  pCurDy = 0;
+  pDragActive = true;
+  pDragMoved = false;
+  pageDoc.addEventListener('mousemove', onPanelDragMove);
+  pageDoc.addEventListener('mouseup', onPanelDragEnd);
+  window.parent.addEventListener('blur', onPanelDragEnd);
+}
+
+function onPanelFrameMouseDown(e: MouseEvent) {
+  if (isMobileView.value || pDragActive || e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (!target) return;
+  if (target.closest('button, a, input, textarea, select, [contenteditable]')) return;
+  if (target.closest('.app-header, .desktop-footer')) {
+    e.preventDefault();
+    onPanelDragStart(e);
+  }
+}
+
+function onPanelDragMove(e: MouseEvent) {
+  if (!pDragActive) return;
+  const rawDx = e.clientX - pStartX;
+  const rawDy = e.clientY - pStartY;
+  if (!pDragMoved && Math.abs(rawDx) <= 3 && Math.abs(rawDy) <= 3) return;
+  if (!pDragMoved) {
+    pDragMoved = true;
+    isPanelDragging.value = true;
+  }
+  const clamped = clampPanelPos(pOriginLeft + rawDx, pOriginTop + rawDy, pWidth, pHeight, getVW(), getVH());
+  pCurDx = clamped.left - pOriginLeft;
+  pCurDy = clamped.top - pOriginTop;
+  if (pFrame === null) pFrame = requestAnimationFrame(flushPanelDrag);
+}
+
+function onPanelDragEnd() {
+  if (!pDragActive) return;
+  pDragActive = false;
+  pageDoc.removeEventListener('mousemove', onPanelDragMove);
+  pageDoc.removeEventListener('mouseup', onPanelDragEnd);
+  window.parent.removeEventListener('blur', onPanelDragEnd);
+  if (pFrame !== null) {
+    cancelAnimationFrame(pFrame);
+    pFrame = null;
+  }
+  const el = panelRef.value;
+  if (pDragMoved) {
+    const nextPos: PanelPos = {
+      left: Math.round(pOriginLeft + pCurDx),
+      top: Math.round(pOriginTop + pCurDy),
+    };
+    panelLeft.value = nextPos.left;
+    panelTop.value = nextPos.top;
+    savedPanelPos.value = nextPos;
+    savePanelPos(nextPos);
+    if (el) {
+      el.style.left = nextPos.left + 'px';
+      el.style.top = nextPos.top + 'px';
+      el.style.removeProperty('transform');
+    }
+  }
+  pDragMoved = false;
+  isPanelDragging.value = false;
+}
+
+function onOverlayClick() {
+  // 仅手机端遮罩点击外部关闭；桌面端悬浮窗允许在正文区域自由阅读与交互
+  if (isMobileView.value) collapse();
+}
+
 // ============ NAV ============
 function expand() {
   syncBtnFromRect();
+  isMobileView.value = isMobileLayout();
+  if (!isMobileView.value) {
+    savedPanelPos.value = loadSavedPanelPos();
+    syncPanelPosition(true);
+  }
   expanded.value = true;
   store.init();
 }
 function collapse() {
+  onPanelDragEnd();
   expanded.value = false;
 }
 function openForum() {
@@ -3856,13 +4119,19 @@ function tick() {
   clockTime.value = String(n.getHours()).padStart(2, '0') + ':' + String(n.getMinutes()).padStart(2, '0');
 }
 function onResize() {
+  isMobileView.value = isMobileLayout();
   updateDeviceMode();
+  if (expanded.value && !isMobileView.value && !isPanelDragging.value) {
+    syncPanelPosition();
+  }
 }
 onMounted(() => {
+  isMobileView.value = isMobileLayout();
   loadPos();
   tick();
   clockTimer = window.setInterval(tick, 30000);
   window.addEventListener('resize', onResize);
+  if (window.parent && window.parent !== window) window.parent.addEventListener('resize', onResize);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
   // 暴露「打开小手机」给 mobile-compat：手机端悬浮球的点按打开由它统一触发（避免与 Vue 这套点按判定打架）
   try {
@@ -3870,8 +4139,10 @@ onMounted(() => {
   } catch (_) {}
 });
 onUnmounted(() => {
+  onPanelDragEnd();
   window.clearInterval(clockTimer);
   window.removeEventListener('resize', onResize);
+  if (window.parent && window.parent !== window) window.parent.removeEventListener('resize', onResize);
   if (window.visualViewport) window.visualViewport.removeEventListener('resize', onResize);
   try {
     if ((window.parent as any).__WXHL_OPEN_PHONE__ === expand) delete (window.parent as any).__WXHL_OPEN_PHONE__;
@@ -3998,6 +4269,13 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  &.desktop-floating {
+    pointer-events: none;
+    background: transparent;
+    backdrop-filter: none;
+    display: block;
+    padding: 0;
+  }
 }
 .panel-enter-active {
   transition: opacity 0.35s;
@@ -4046,6 +4324,18 @@ onUnmounted(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  &.desktop-floating-frame {
+    position: fixed;
+    pointer-events: auto;
+    margin: 0;
+  }
+  &.panel-dragging {
+    transition: none !important;
+    will-change: transform;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grabbing;
+  }
 }
 /* 内容层：缩放只作用于它，手机外壳不随之变形。
    用 transform: scale（**不影响布局**，各浏览器语义一致）而非 zoom：zoom 在部分浏览器
@@ -4087,6 +4377,26 @@ onUnmounted(() => {
   font-size: 11px;
   color: var(--amber-d);
   font-family: 'Courier New', monospace;
+  position: relative;
+  z-index: 25;
+  &.drag-handle {
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    &:active {
+      cursor: grabbing;
+    }
+  }
+}
+.panel-drag-grip {
+  width: 34px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(240, 208, 128, 0.28);
+  transition: background 0.15s;
+  .status-bar.drag-handle:hover & {
+    background: rgba(240, 208, 128, 0.55);
+  }
 }
 .status-label {
   font-size: 10px;
@@ -6551,7 +6861,22 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
-// ============ 状态栏页面 ============
+// ============ 回廊刻印 & 状态栏页面 ============
+.imprint-icon {
+  background: radial-gradient(ellipse at 40% 20%, #783c2d, #371d23 78%);
+  border: 1.5px solid #966244;
+  svg {
+    width: 34px;
+    height: 34px;
+  }
+}
+.wxhl-imprint-page,
+.imprint-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
 .statusbar-icon {
   background: linear-gradient(135deg, #3a2a10, #201508);
   border: 1.5px solid rgba(240, 208, 128, 0.3);
