@@ -3,5 +3,8 @@
 *.{bat,[bB][aA][tT]} text eol=crlf
 
 dist/** merge=ours
+<<<<<<< HEAD
 # Windows 批处理必须保留 CRLF，否则 cmd 解析错乱（双击会闪退）
 *.bat text eol=crlf
+=======
+>>>>>>> 92a4eeb8c92456f26ed4e78221ed528d5501dd61
