@@ -97,7 +97,7 @@ New-Item -ItemType Directory -Force -Path $imagesDir | Out-Null
 New-Item -ItemType Directory -Force -Path $thumbsDir | Out-Null
 
 $imgExtRegex = '\.(png|jpe?g|webp|gif|bmp)$'
-$sourceFiles = Get-ChildItem -LiteralPath $SourceDir -File | Where-Object { $_.Name -match $imgExtRegex }
+$sourceFiles = Get-ChildItem -LiteralPath $SourceDir -File -Recurse | Where-Object { $_.Name -match $imgExtRegex }
 
 # 检查同名不同扩展名冲突（如 雪莉-1.png 与 雪莉-1.jpg）
 $seenStems = @{}
