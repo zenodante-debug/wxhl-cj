@@ -18,10 +18,16 @@ function check(name, cond, extra = '') {
 
 console.log(`\n=== GET ${BASE}/gallery ===`);
 const res = await fetch(BASE + '/gallery');
-check('HTTP 200', res.status === 200, `got ${res.status}: ${await res.clone().text().catch(() => '')}`);
+const rawBody = await res.text();
+check('HTTP 200', res.status === 200, `got ${res.status}: ${rawBody.slice(0, 200)}`);
 check('CORS 头 *', res.headers.get('access-control-allow-origin') === '*');
 
-const body = await res.json();
+if (!res.ok) {
+  console.log(`\n结果: ${pass} 过 / ${fail} 挂（/gallery 未返回 200，中止后续检查）`);
+  process.exit(1);
+}
+
+const body = JSON.parse(rawBody);
 check('updated 是 ISO 时间串', typeof body.updated === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(body.updated));
 check('characters 是数组', Array.isArray(body.characters));
 

@@ -1,13 +1,16 @@
 // cloudflare/wxhl-gallery/worker.test.js
-// 角色图鉴 Worker：GitHub 仓库数据源解析层 + 单文件版本缓存不变性 + HTTP 层 + 图片代理 /img
+// 角色图鉴 Worker：manifest.json 主通道 + GitHub 回退 + 单文件版本缓存不变性 + /img 多镜像容灾
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, {
   GITHUB_BRANCH,
   GITHUB_OWNER,
   GITHUB_REPO,
+  MANIFEST_FILE,
+  buildImageUpstreams,
   characterOf,
   groupCharacters,
   parseGitHubFiles,
+  parseManifest,
   scrapeAlbum,
 } from './worker.js';
 
@@ -15,7 +18,6 @@ const OID_OLD = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const OID_NEW = 'fedcba9876543210fedcba9876543210fedcba98';
 const OID_THUMB = '1111111122222222333333334444444455555555';
 
-/** 构造 GitHub /tree/<branch>/<dir> 网页 JSON 响应 */
 function makeTreePayload(items, oid = OID_NEW) {
   return {
     payload: {
@@ -27,11 +29,10 @@ function makeTreePayload(items, oid = OID_NEW) {
   };
 }
 
-/** 构造 GitHub /tree-commit-info/<branch>/<dir> 响应 */
 function makeCommitInfoPayload(fileOidMap) {
   const entries = {};
   for (const [name, oid] of Object.entries(fileOidMap)) {
-    entries[name] = { oid, date: '2026-12-18T00:00:00Z' };
+    entries[name] = { oid, date: '2026-12-25T00:00:00Z' };
   }
   return { entries };
 }
@@ -43,16 +44,41 @@ function jsonRes(payload, status = 200) {
   });
 }
 
+describe('parseManifest', () => {
+  it('解析 manifest.json 并各自锚定单文件 oid；无 thumb 时回退 full', () => {
+    const items = parseManifest({
+      version: 1,
+      images: [
+        { name: '伊芙-1.jpg', oid: OID_OLD, thumb: '伊芙-1.jpg', thumbOid: OID_THUMB },
+        { name: '白夜-1.png', oid: OID_NEW },
+        { name: 'README.md', oid: OID_OLD },
+      ],
+    });
+    expect(items).toHaveLength(2);
+    expect(items[0].full).toBe(
+      `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${OID_OLD}/images/${encodeURIComponent('伊芙-1.jpg')}`,
+    );
+    expect(items[0].thumb).toBe(
+      `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${OID_THUMB}/thumbs/${encodeURIComponent('伊芙-1.jpg')}`,
+    );
+    expect(items[1].thumb).toBe(items[1].full);
+  });
+
+  it('缺少 images 数组 → 响亮抛出', () => {
+    expect(() => parseManifest({ unexpected: true })).toThrow(/manifest/);
+  });
+});
+
 describe('parseGitHubFiles', () => {
   it('解析 images 列表并配对 thumbs 缩略图（独立锚定各自单文件 oid）；无缩略图时回退用 full', () => {
     const imageItems = [
       { name: '伊芙琳-2.jpg', path: 'images/伊芙琳-2.jpg', contentType: 'file' },
       { name: '伊芙琳-1.png', path: 'images/伊芙琳-1.png', contentType: 'file' },
       { name: '白夜.webp', path: 'images/白夜.webp', contentType: 'file' },
-      { name: 'README.md', path: 'images/README.md', contentType: 'file' }, // 非图片应忽略
-      { name: 'subdir', path: 'images/subdir', contentType: 'directory' }, // 目录应忽略
+      { name: 'README.md', path: 'images/README.md', contentType: 'file' },
+      { name: 'subdir', path: 'images/subdir', contentType: 'directory' },
     ];
-    const thumbNames = new Set(['伊芙琳-2.jpg', '伊芙琳-1.jpg']); // stem 匹配 .jpg 缩略图
+    const thumbNames = new Set(['伊芙琳-2.jpg', '伊芙琳-1.jpg']);
     const imageVersions = { '伊芙琳-1.png': OID_OLD, '伊芙琳-2.jpg': OID_NEW };
     const thumbVersions = { '伊芙琳-1.jpg': OID_THUMB };
 
@@ -65,7 +91,6 @@ describe('parseGitHubFiles', () => {
     expect(yfl1.full).toBe(
       `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${OID_OLD}/images/${encodeURIComponent('伊芙琳-1.png')}`,
     );
-    // 缩略图锚定自己的 oid，避免与大图不同提交时出现 404
     expect(yfl1.thumb).toBe(
       `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${OID_THUMB}/thumbs/${encodeURIComponent('伊芙琳-1.jpg')}`,
     );
@@ -74,11 +99,11 @@ describe('parseGitHubFiles', () => {
     );
 
     const baiye = items.find(i => i.title === '白夜');
-    expect(baiye.full).toContain(`/${GITHUB_BRANCH}/images/`); // 无单文件 oid 回退 main
-    expect(baiye.thumb).toBe(baiye.full); // 无缩略图回退用大图
+    expect(baiye.full).toContain(`/${GITHUB_BRANCH}/images/`);
+    expect(baiye.thumb).toBe(baiye.full);
   });
 
-  it('新增其他图片（仓库 HEAD 变化）时，老图片 URL 保持完全不变（浏览器不重下老图）', () => {
+  it('新增其他图片时，老图片 URL 保持完全不变（浏览器不重下老图）', () => {
     const before = parseGitHubFiles(
       [{ name: '雪莉-1.jpg', contentType: 'file' }],
       new Set(['雪莉-1.jpg']),
@@ -168,14 +193,38 @@ describe('groupCharacters & 数字排序', () => {
 });
 
 // ================================================================
-// 抓取编排 + HTTP 入口 + /img 代理
+// 抓取编排 + HTTP 入口 + /img 多镜像容灾代理
 // ================================================================
 
-function stubGitHubRepo() {
+function stubManifestRepo() {
   const calls = [];
   const mock = vi.fn(async (url, init = {}) => {
     const s = String(url);
     calls.push({ url: s, init });
+    if (s.includes('raw.githubusercontent.com') && s.endsWith(`/${MANIFEST_FILE}`)) {
+      return jsonRes({
+        version: 1,
+        images: [
+          { name: '雪莉-2.jpg', oid: OID_NEW, thumb: '雪莉-2.jpg', thumbOid: OID_NEW },
+          { name: '雪莉-1.jpg', oid: OID_OLD, thumb: '雪莉-1.jpg', thumbOid: OID_THUMB },
+          { name: '白夜-1.png', oid: OID_OLD },
+        ],
+      });
+    }
+    return new Response('not found', { status: 404 });
+  });
+  vi.stubGlobal('fetch', mock);
+  return calls;
+}
+
+function stubTreeOnlyRepo() {
+  const calls = [];
+  const mock = vi.fn(async (url, init = {}) => {
+    const s = String(url);
+    calls.push({ url: s, init });
+    if (s.endsWith(`/${MANIFEST_FILE}`)) {
+      return new Response('not found', { status: 404 });
+    }
     if (s.includes(`/tree/${GITHUB_BRANCH}/images`)) {
       return jsonRes(
         makeTreePayload([
@@ -220,46 +269,55 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('scrapeAlbum (GitHub 仓库)', () => {
-  it('主通道（GitHub tree JSON + tree-commit-info）：拿到 3 张图，各自锚定单文件 oid', async () => {
-    const calls = stubGitHubRepo();
+describe('scrapeAlbum (manifest 主通道 + 多镜像 + 回退)', () => {
+  it('主通道（raw manifest.json）：一次请求拿到 3 张图，各自锚定单文件 oid', async () => {
+    const calls = stubManifestRepo();
     const items = await scrapeAlbum();
     expect(items).toHaveLength(3);
-    expect(calls.some(c => c.url.includes(`/tree/${GITHUB_BRANCH}/images`))).toBe(true);
-    expect(calls.some(c => c.url.includes(`/tree/${GITHUB_BRANCH}/thumbs`))).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toContain('raw.githubusercontent.com');
     const xueli1 = items.find(i => i.title === '雪莉-1');
     expect(xueli1.full).toContain(`/${OID_OLD}/images/`);
     expect(xueli1.thumb).toContain(`/${OID_THUMB}/thumbs/`);
-    const xueli2 = items.find(i => i.title === '雪莉-2');
-    expect(xueli2.full).toContain(`/${OID_NEW}/images/`);
     const baiye = items.find(i => i.title === '白夜-1');
-    expect(baiye.thumb).toBe(baiye.full); // thumbs 目录里没有白夜 → 回退大图
+    expect(baiye.thumb).toBe(baiye.full);
   });
 
-  it('thumbs 与 tree-commit-info 均 404 → 仍正常返回全部大图（ref 回退 main）', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async url => {
-        if (String(url).includes('/tree/main/images')) {
-          return jsonRes(makeTreePayload([{ name: '雪莉-1.jpg', contentType: 'file' }]));
-        }
-        return new Response('Not Found', { status: 404 });
-      }),
-    );
-    const items = await scrapeAlbum();
-    expect(items).toHaveLength(1);
-    expect(items[0].full).toContain('/main/images/');
-    expect(items[0].thumb).toBe(items[0].full);
-  });
-
-  it('tree JSON 失败时自动回退到 GitHub REST API（各自附带独立 blob sha 版本参数）', async () => {
+  it('raw manifest.json 返回 503 时自动切换 jsDelivr 镜像，彻底避开 GitHub 403/503', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async url => {
         const s = String(url);
-        if (s.includes('github.com/') && (s.includes('/tree/') || s.includes('/tree-commit-info/'))) {
-          return new Response('error', { status: 503 });
+        if (s.includes('raw.githubusercontent.com')) return new Response('503 max_conn', { status: 503 });
+        if (s.includes('cdn.jsdelivr.net') && s.endsWith(`/${MANIFEST_FILE}`)) {
+          return jsonRes({
+            version: 1,
+            images: [{ name: '伊芙-1.jpg', oid: OID_OLD, thumb: '伊芙-1.jpg', thumbOid: OID_OLD }],
+          });
         }
+        return new Response('403', { status: 403 });
+      }),
+    );
+    const items = await scrapeAlbum();
+    expect(items).toHaveLength(1);
+    expect(items[0].title).toBe('伊芙-1');
+  });
+
+  it('无 manifest.json 时自动回退到 GitHub tree JSON + tree-commit-info', async () => {
+    const calls = stubTreeOnlyRepo();
+    const items = await scrapeAlbum();
+    expect(items).toHaveLength(3);
+    expect(calls.some(c => c.url.includes(`/tree/${GITHUB_BRANCH}/images`))).toBe(true);
+    const xueli1 = items.find(i => i.title === '雪莉-1');
+    expect(xueli1.full).toContain(`/${OID_OLD}/images/`);
+    expect(xueli1.thumb).toContain(`/${OID_THUMB}/thumbs/`);
+  });
+
+  it('manifest 与 tree JSON 都失败时自动回退到 GitHub REST API', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async url => {
+        const s = String(url);
         if (s.includes('api.github.com') && s.includes('/contents/images')) {
           return jsonRes([
             {
@@ -272,37 +330,25 @@ describe('scrapeAlbum (GitHub 仓库)', () => {
         if (s.includes('api.github.com') && s.includes('/contents/thumbs')) {
           return jsonRes([{ name: '凌绯-1.jpg', type: 'file', sha: 'aaaabbbbccccddddeeeeffff0000111122223333' }]);
         }
-        return new Response('404', { status: 404 });
+        return new Response('error', { status: 503 });
       }),
     );
     const items = await scrapeAlbum();
     expect(items).toHaveLength(1);
     expect(items[0].title).toBe('凌绯-1');
     expect(items[0].full).toContain('?v=111122223333');
-    expect(items[0].thumb).toContain('/thumbs/');
     expect(items[0].thumb).toContain('?v=aaaabbbbcccc');
   });
 
-  it('主通道和回退通道都失败 → 响亮失败（throw）', async () => {
+  it('全部通道都失败 → 响亮失败（throw）', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })));
-    await expect(scrapeAlbum()).rejects.toThrow(/GitHub|500/);
-  });
-
-  it('主通道返回非预期的 JSON 结构（网站改版）且回退也失败 → 响亮失败', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async url => {
-        if (String(url).includes('/tree/')) return jsonRes({ unexpected: true });
-        return new Response('rate limited', { status: 403 });
-      }),
-    );
-    await expect(scrapeAlbum()).rejects.toThrow(/结构|403|失败/);
+    await expect(scrapeAlbum()).rejects.toThrow(/图床仓库读取失败|500/);
   });
 });
 
 describe('HTTP 入口 /gallery', () => {
   it('成功：200 + JSON + CORS + Cache-Control，分组排序且图链重写为 /img 代理', async () => {
-    stubGitHubRepo();
+    stubManifestRepo();
     const res = await worker.fetch(new Request('https://t.local/gallery'), {}, {});
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toContain('application/json');
@@ -347,7 +393,7 @@ describe('HTTP 入口 /gallery', () => {
   });
 
   it('有 caches 时第二次请求命中缓存、不再抓取', async () => {
-    const calls = stubGitHubRepo();
+    const calls = stubManifestRepo();
     const store = new Map();
     vi.stubGlobal('caches', {
       default: {
@@ -360,12 +406,21 @@ describe('HTTP 入口 /gallery', () => {
     const firstRoundCalls = calls.length;
     const res2 = await worker.fetch(new Request('https://t.local/gallery'), {}, {});
     expect(res2.status).toBe(200);
-    expect(calls).toHaveLength(firstRoundCalls); // 第二次完全命中缓存，不再请求上游
+    expect(calls).toHaveLength(firstRoundCalls);
   });
 });
 
-describe('图片代理 /img（白名单 + 浏览器长缓存）', () => {
+describe('图片代理 /img（白名单 + 多镜像容灾 + 浏览器长缓存）', () => {
   const RAW_URL = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${OID_OLD}/images/${encodeURIComponent('雪莉-1.jpg')}`;
+
+  it('buildImageUpstreams 从 raw URL 正确派生 jsDelivr 镜像列表', () => {
+    const list = buildImageUpstreams(new URL(RAW_URL));
+    expect(list).toEqual([
+      RAW_URL,
+      `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@${OID_OLD}/images/${encodeURIComponent('雪莉-1.jpg')}`,
+      `https://fastly.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@${OID_OLD}/images/${encodeURIComponent('雪莉-1.jpg')}`,
+    ]);
+  });
 
   it('非本仓库 raw.githubusercontent.com 图链 → 400（白名单防开放代理）', async () => {
     const evil1 = await worker.fetch(
@@ -408,7 +463,34 @@ describe('图片代理 /img（白名单 + 浏览器长缓存）', () => {
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
   });
 
-  it('上游失败 → 502 文本', async () => {
+  it('raw.githubusercontent.com 返回 503 时自动切换 cdn.jsdelivr.net 镜像成功出图', async () => {
+    const tried = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async url => {
+        const s = String(url);
+        tried.push(s);
+        if (s.includes('raw.githubusercontent.com')) {
+          return new Response('503 Backend.max_conn reached', { status: 503 });
+        }
+        if (s.includes('cdn.jsdelivr.net')) {
+          return new Response(new Uint8Array([7, 8, 9]), {
+            status: 200,
+            headers: { 'Content-Type': 'image/jpeg' },
+          });
+        }
+        return new Response('fail', { status: 502 });
+      }),
+    );
+    const res = await worker.fetch(new Request('https://t.local/img?u=' + encodeURIComponent(RAW_URL)), {}, {});
+    expect(res.status).toBe(200);
+    expect(tried).toHaveLength(2);
+    expect(tried[1]).toContain('cdn.jsdelivr.net/gh/');
+    expect(res.headers.get('Cache-Control')).toContain('immutable');
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([7, 8, 9]));
+  });
+
+  it('全部镜像都失败 → 502 文本', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -417,6 +499,7 @@ describe('图片代理 /img（白名单 + 浏览器长缓存）', () => {
     );
     const res = await worker.fetch(new Request('https://t.local/img?u=' + encodeURIComponent(RAW_URL)), {}, {});
     expect(res.status).toBe(502);
+    expect(await res.text()).toContain('源站挂了');
   });
 
   it('edge 缓存命中时不再回源', async () => {

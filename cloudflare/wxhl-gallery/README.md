@@ -29,17 +29,18 @@ Worker 缓存 10 分钟：推送新图后最迟 10 分钟在手机端刷新可�
 
 ## 缓存不变性（为什么只下载新图、老图永不重下）
 
-1. Worker 读取 GitHub 仓库的 `tree` 列表与 `tree-commit-info` 单文件提交记录，每张图的 `full` 和 `thumb` 都锚定**该文件自己的最后提交 SHA**（而不是仓库全局 HEAD）。
+1. `sync-gallery.ps1` 会从 `git log` 提取每张大图与缩略图**各自最近一次修改的 commit SHA** 写入 `manifest.json`（回退通道也会读 `tree-commit-info`），绝不锚定仓库全局 HEAD。
 2. 当你新增或替换某张图提交到 GitHub 后：
    - **未改动的老图**：单文件 SHA 不变 → `/img?u=...` URL 完全不变 → 浏览器 100% 命中 `immutable` 一年缓存，**零流量**。
    - **新增或覆盖的图**：拥有新 SHA → 新 URL → 浏览器只下载这张新图。
 3. 回退通道（GitHub REST API `/contents/`）同理，改用每张图独立的 blob `sha` 拼 `?v=` 版本参数。
 
-## 读取原理（无 60 次/小时限流）
+## 读取原理（免 403/503 多源容灾）
 
-- **主通道**：请求 `https://github.com/zenodante-debug/wxhl-gallery/tree/main/{images,thumbs}` 与 `tree-commit-info/main/{images,thumbs}`（带 `Accept: application/json`），不走 `api.github.com`，不受未认证 60 次/小时 IP 限流。
-- **回退通道**：若主通道报错，自动回退到 `https://api.github.com/repos/zenodante-debug/wxhl-gallery/contents/{images,thumbs}`。
-- 两条通道都失败时响亮返回 HTTP 502 + 错误说明，绝不静默返回空数组。
+- **主通道（`manifest.json`）**：`scripts/sync-gallery.ps1` 同步时自动生成仓库根目录的 `manifest.json`（含每张图与缩略图各自的单文件 commit SHA）。Worker 直接通过静态 CDN（`raw.githubusercontent.com` → `cdn.jsdelivr.net` → `fastly.jsdelivr.net`）读取，彻底避开 Cloudflare 共享出口 IP 访问 `github.com` / `api.github.com` 触发 403 的问题。
+- **回退通道**：若 `manifest.json` 缺失，依次回退到 `github.com/.../tree` JSON 与 `api.github.com/contents`。
+- **`/img` 图片代理容灾**：优先回源 `raw.githubusercontent.com`，遇到 `503 Backend.max_conn reached` / 429 / 网络错误时自动切换 `cdn.jsdelivr.net` / `fastly.jsdelivr.net` 镜像出图，并写入 Cloudflare edge + 浏览器一年 `immutable` 缓存。
+- 全部通道都失败时响亮返回 HTTP 502 + 错误说明，绝不静默返回空数组。
 
 ## 以后怎么加图 / 换图 / 删图
 

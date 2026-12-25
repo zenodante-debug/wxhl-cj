@@ -1,23 +1,27 @@
-// 无限回廊 · 角色图鉴 Worker：读 GitHub 图床仓库（images/ + thumbs/），按文件名分组排序出图链 JSON。
+// 无限回廊 · 角色图鉴 Worker：读 GitHub 图床仓库清单（manifest.json 主通道 + tree/API 回退），按文件名分组排序出图链 JSON。
 // 部署 = Cloudflare 后台直接粘贴本文件（单文件、无构建步骤），见同目录 README.md。
 // 链路：小手机 → gallery.657868.xyz → GitHub 仓库（zenodante-debug/wxhl-gallery）。
-// 图片通过 /img 代理转发（国内直连走 Cloudflare 节点，不依赖 raw.githubusercontent.com 直连）并带 immutable 一年缓存。
+// 图片通过 /img 代理转发（raw.githubusercontent.com 优先，5xx/限流自动切 jsDelivr 镜像），国内直连 Cloudflare 节点并带 immutable 一年缓存。
 
 export const GITHUB_OWNER = 'zenodante-debug';
 export const GITHUB_REPO = 'wxhl-gallery';
 export const GITHUB_BRANCH = 'main';
 export const IMAGES_DIR = 'images';
 export const THUMBS_DIR = 'thumbs';
+export const MANIFEST_FILE = 'manifest.json';
 
 /** /gallery 清单响应缓存秒数（10 分钟） */
 export const CACHE_TTL = 600;
+/** 升级 Worker 逻辑时递增，使旧边缘缓存立即失效 */
+const GALLERY_CACHE_VERSION = 'v3';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+const SHA40_RE = /^[a-f0-9]{40}$/i;
 
 /**
  * @typedef {Object} RawImage
- * @property {string} id      文件名（如 "伊芙琳-1.jpg"）
- * @property {string} title   去扩展名的标题（分组与排序依据，如 "伊芙琳-1"）
+ * @property {string} id      文件名（如 "伊芙-1.jpg"）
+ * @property {string} title   去扩展名的标题（分组与排序依据，如 "伊芙-1"）
  * @property {string} thumb   缩略图直链（无缩略图时回退为 full）
  * @property {string} full    大图直链（锚定单文件版本：新增别的文件时不重下老图，原地覆盖某张图时只重下那张）
  * @property {string} viewer  GitHub 查看页
@@ -34,6 +38,42 @@ function rawFileUrl(ref, dir, filename, versionTag = '') {
 
 function viewerFileUrl(dir, filename) {
   return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/blob/${encodeURIComponent(GITHUB_BRANCH)}/${dir}/${encodeURIComponent(filename)}`;
+}
+
+/**
+ * 解析仓库根目录的 manifest.json（由 sync-gallery.ps1 生成）。
+ * 每条记录自带单文件最后提交 oid，老图 URL 永不变更。
+ *
+ * @param {{ images?: Array<{ name?: string, oid?: string, thumb?: string, thumbOid?: string }> }} data
+ * @returns {RawImage[]}
+ */
+export function parseManifest(data) {
+  if (!data || !Array.isArray(data.images)) {
+    throw new Error('manifest.json 结构异常（缺少 images 数组）');
+  }
+  const items = [];
+  for (const entry of data.images) {
+    const name = entry?.name;
+    if (typeof name !== 'string' || !IMAGE_EXT_RE.test(name)) continue;
+    const title = stripExt(name);
+    const imgRef = typeof entry?.oid === 'string' && SHA40_RE.test(entry.oid) ? entry.oid : GITHUB_BRANCH;
+    const full = rawFileUrl(imgRef, IMAGES_DIR, name);
+    const thumbName = typeof entry?.thumb === 'string' && IMAGE_EXT_RE.test(entry.thumb) ? entry.thumb : '';
+    let thumb = full;
+    if (thumbName) {
+      const thumbRef =
+        typeof entry?.thumbOid === 'string' && SHA40_RE.test(entry.thumbOid) ? entry.thumbOid : imgRef;
+      thumb = rawFileUrl(thumbRef, THUMBS_DIR, thumbName);
+    }
+    items.push({
+      id: name,
+      title,
+      thumb,
+      full,
+      viewer: viewerFileUrl(IMAGES_DIR, name),
+    });
+  }
+  return items;
 }
 
 /**
@@ -129,20 +169,50 @@ export function groupCharacters(images) {
 }
 
 // ================================================================
-// GitHub 仓库读取（主通道：github.com tree JSON；回退：api.github.com）
+// GitHub 仓库读取：
+// 1. 主通道：静态 CDN 读 manifest.json（raw.githubusercontent.com → jsDelivr），不撞 GitHub 网页/API 403 限流
+// 2. 回退 1：github.com/tree JSON
+// 3. 回退 2：api.github.com/contents
 // ================================================================
 
 const GH_HEADERS = {
   Accept: 'application/json',
-  'User-Agent': 'wxhl-gallery-worker/2.0',
+  'User-Agent': 'wxhl-gallery-worker/2.1',
 };
+
+/** 主通道：直接读静态 manifest.json（多 CDN 镜像，彻底避开 github.com/api.github.com 对 CF IP 的 403 限流） */
+async function fetchViaManifest(fetchImpl) {
+  const branch = encodeURIComponent(GITHUB_BRANCH);
+  const candidates = [
+    `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${branch}/${MANIFEST_FILE}`,
+    `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@${branch}/${MANIFEST_FILE}`,
+    `https://fastly.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@${branch}/${MANIFEST_FILE}`,
+  ];
+  const errs = [];
+  for (const url of candidates) {
+    try {
+      const res = await fetchImpl(url, { headers: GH_HEADERS });
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        errs.push(`${new URL(url).hostname} HTTP ${res.status}`);
+        continue;
+      }
+      const text = await res.text();
+      const data = JSON.parse(text.replace(/^\uFEFF/, ''));
+      return parseManifest(data);
+    } catch (e) {
+      errs.push(`${new URL(url).hostname} ${e?.message ?? e}`);
+    }
+  }
+  throw new Error(`manifest.json 读取失败（${errs.join('；')}）`);
+}
 
 function extractCommitOids(infoData) {
   const out = {};
   const entries = infoData?.entries ?? infoData;
   if (entries && typeof entries === 'object') {
     for (const [fname, meta] of Object.entries(entries)) {
-      if (typeof meta?.oid === 'string' && /^[a-f0-9]{40}$/i.test(meta.oid)) {
+      if (typeof meta?.oid === 'string' && SHA40_RE.test(meta.oid)) {
         out[fname] = meta.oid;
       }
     }
@@ -150,7 +220,7 @@ function extractCommitOids(infoData) {
   return out;
 }
 
-/** 读 github.com/owner/repo/tree/branch/dir（不计入 api.github.com 60/h 限流） */
+/** 回退 1：读 github.com/owner/repo/tree/branch/dir */
 async function fetchViaTreeJson(fetchImpl) {
   const branch = encodeURIComponent(GITHUB_BRANCH);
   const treeBase = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/tree/${branch}`;
@@ -182,13 +252,12 @@ async function fetchViaTreeJson(fetchImpl) {
     }
   }
 
-  // 可选：分别取 images/ 与 thumbs/ 的单文件最后提交 oid（新增别的文件时老图 oid 不变，缓存 100% 命中）
   const imageVersions = imgInfoRes?.ok ? extractCommitOids(await imgInfoRes.json().catch(() => null)) : {};
   const thumbVersions = thumbInfoRes?.ok ? extractCommitOids(await thumbInfoRes.json().catch(() => null)) : {};
   return parseGitHubFiles(items, thumbNames, imageVersions, thumbVersions);
 }
 
-/** 回退通道：GitHub REST API /contents/<dir>（每项自带独立内容 blob sha） */
+/** 回退 2：GitHub REST API /contents/<dir>（每项自带独立内容 blob sha） */
 async function fetchViaRestApi(fetchImpl) {
   const base = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents`;
   const qs = `?ref=${encodeURIComponent(GITHUB_BRANCH)}`;
@@ -215,22 +284,21 @@ async function fetchViaRestApi(fetchImpl) {
 }
 
 /**
- * 读取 GitHub 图床仓库的全部立绘。主通道失败时自动切 GitHub REST API 回退；均失败则响亮抛出。
+ * 读取 GitHub 图床仓库的全部立绘。
+ * 主通道读静态 manifest.json（免 403 限流），失败时依次回退 tree JSON 与 REST API；均失败则响亮抛出。
  * @param {typeof fetch} [fetchImpl] 可注入，测试不碰网络
  * @returns {Promise<RawImage[]>}
  */
 export async function scrapeAlbum(fetchImpl = fetch) {
-  try {
-    return await fetchViaTreeJson(fetchImpl);
-  } catch (primaryErr) {
+  const errors = [];
+  for (const loader of [fetchViaManifest, fetchViaTreeJson, fetchViaRestApi]) {
     try {
-      return await fetchViaRestApi(fetchImpl);
-    } catch (fallbackErr) {
-      throw new Error(
-        `图床仓库读取失败：${primaryErr?.message ?? primaryErr}；回退也失败：${fallbackErr?.message ?? fallbackErr}`,
-      );
+      return await loader(fetchImpl);
+    } catch (e) {
+      errors.push(e?.message ?? String(e));
     }
   }
+  throw new Error(`图床仓库读取失败：${errors.join('；')}`);
 }
 
 /**
@@ -246,9 +314,10 @@ const CORS = { 'Access-Control-Allow-Origin': '*' };
 // ================================================================
 // 图片代理 /img?u=<raw.githubusercontent.com 本仓库图链>
 // 1. 国内直连 Cloudflare 节点，免代理即可稳定出图
-// 2. 强制按扩展名修好 image/* Content-Type，剥掉 Set-Cookie，回 immutable 一年长缓存 + CF edge 缓存
-//    → 老图 URL 不变 = 浏览器永不重下；新增图或覆盖图 = 新 URL = 自动只下新图
-// 3. 白名单限定本仓库前缀，防被当开放代理滥用
+// 2. 多源容灾：raw.githubusercontent.com 遇到 503 Backend.max_conn / 429 / 403 / 网络异常时，
+//    自动无缝切到 cdn.jsdelivr.net / fastly.jsdelivr.net 镜像回源，杜绝加载失败
+// 3. 按扩展名修好 image/* Content-Type，剥掉 Set-Cookie，回 immutable 一年长缓存 + CF edge 缓存
+// 4. 白名单限定本仓库前缀，防被当开放代理滥用
 // ================================================================
 
 const ALLOWED_IMG_HOST = 'raw.githubusercontent.com';
@@ -265,6 +334,22 @@ function mimeFromUrl(pathname) {
 
 function proxyImageUrl(origin, url) {
   return origin + '/img?u=' + encodeURIComponent(url);
+}
+
+/** 从已通过白名单校验的 raw.githubusercontent.com URL 生成镜像回源列表 */
+export function buildImageUpstreams(target) {
+  const list = [target.toString()];
+  const rel = target.pathname.slice(ALLOWED_PATH_PREFIX.length);
+  const slashIdx = rel.indexOf('/');
+  if (slashIdx > 0 && !rel.includes('..')) {
+    const ref = rel.slice(0, slashIdx);
+    const filePath = rel.slice(slashIdx + 1);
+    if (ref && filePath) {
+      list.push(`https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@${ref}/${filePath}`);
+      list.push(`https://fastly.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@${ref}/${filePath}`);
+    }
+  }
+  return list;
 }
 
 /** 清单里的图链重写为本 Worker 代理 URL（viewer 保持 GitHub 原样） */
@@ -299,30 +384,36 @@ async function handleImageProxy(request, cache, ctx) {
     const hit = await cache.match(request);
     if (hit) return hit;
   }
-  try {
-    const upstream = await fetch(u, { headers: { 'User-Agent': GH_HEADERS['User-Agent'] } });
-    if (!upstream.ok) {
-      return new Response('源站返回 HTTP ' + upstream.status, { status: 502, headers: CORS });
+  const upstreams = buildImageUpstreams(target);
+  const failures = [];
+  for (const upstreamUrl of upstreams) {
+    try {
+      const upstream = await fetch(upstreamUrl, { headers: { 'User-Agent': GH_HEADERS['User-Agent'] } });
+      if (upstream.ok) {
+        const rawCt = upstream.headers.get('Content-Type') ?? '';
+        const contentType = rawCt.startsWith('image/') ? rawCt : mimeFromUrl(target.pathname);
+        const res = new Response(upstream.body, {
+          status: 200,
+          headers: {
+            ...CORS,
+            'Content-Type': contentType,
+            'Cache-Control': IMG_CACHE_CONTROL,
+          },
+        });
+        if (cache) {
+          const put = cache.put(request, res.clone());
+          if (ctx?.waitUntil) ctx.waitUntil(put);
+          else await put;
+        }
+        return res;
+      }
+      await upstream.body?.cancel?.().catch(() => {});
+      failures.push(`${new URL(upstreamUrl).hostname} HTTP ${upstream.status}`);
+    } catch (e) {
+      failures.push(`${new URL(upstreamUrl).hostname} ${e?.message ?? e}`);
     }
-    const rawCt = upstream.headers.get('Content-Type') ?? '';
-    const contentType = rawCt.startsWith('image/') ? rawCt : mimeFromUrl(target.pathname);
-    const res = new Response(upstream.body, {
-      status: 200,
-      headers: {
-        ...CORS,
-        'Content-Type': contentType,
-        'Cache-Control': IMG_CACHE_CONTROL,
-      },
-    });
-    if (cache) {
-      const put = cache.put(request, res.clone());
-      if (ctx?.waitUntil) ctx.waitUntil(put);
-      else await put;
-    }
-    return res;
-  } catch (e) {
-    return new Response(String(e?.message ?? e), { status: 502, headers: CORS });
   }
+  return new Response(`源站均返回失败：${failures.join('；')}`, { status: 502, headers: CORS });
 }
 
 export default {
@@ -342,9 +433,10 @@ export default {
     if (url.pathname !== '/gallery') {
       return new Response('not found', { status: 404, headers: CORS });
     }
+    const cacheKey = new Request(`${url.origin}/gallery?__v=${GALLERY_CACHE_VERSION}`);
     try {
       if (cache) {
-        const hit = await cache.match(request);
+        const hit = await cache.match(cacheKey);
         if (hit) return hit;
       }
       const manifest = rewriteManifest(buildManifest(await scrapeAlbum()), url.origin);
@@ -357,7 +449,7 @@ export default {
         },
       });
       if (cache) {
-        const put = cache.put(request, res.clone());
+        const put = cache.put(cacheKey, res.clone());
         if (ctx?.waitUntil) ctx.waitUntil(put);
         else await put;
       }
