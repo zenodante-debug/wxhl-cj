@@ -4,8 +4,11 @@
     "build": "webpack --mode production",
     "watch": "webpack --mode development --watch --progress",
     "format": "prettier --write \"src/**/*.{ts,tsx,js,jsx,css,scss,html,vue}\" --no-error-on-unmatched-pattern",
+<<<<<<< HEAD
     "test": "vitest run",
     "test:watch": "vitest",
+=======
+>>>>>>> 135863a89f267e140fb7ab2d416c3c0bb8efa12d
     "lint": "eslint",
     "lint:fix": "eslint --fix",
     "dump": "node dump_schema.ts",
@@ -33,7 +36,11 @@
     "eslint-config-prettier": "^10.2.0",
     "eslint-import-resolver-typescript": "^4.4.6",
     "eslint-plugin-better-tailwindcss": "^4.12.0",
+<<<<<<< HEAD
     "eslint-plugin-import-x": "^4.20.5",
+=======
+    "eslint-plugin-import-x": "^4.20.4",
+>>>>>>> 135863a89f267e140fb7ab2d416c3c0bb8efa12d
     "eslint-plugin-pinia": "^0.4.2",
     "eslint-plugin-vue": "^10.14.0",
     "eslint-webpack-plugin": "^6.0.0",
@@ -70,7 +77,10 @@
     "typescript-eslint": "^8.77.0",
     "unplugin-auto-import": "^21.1.0",
     "unplugin-vue-components": "^32.1.0",
+<<<<<<< HEAD
     "vitest": "^5.1.2",
+=======
+>>>>>>> 135863a89f267e140fb7ab2d416c3c0bb8efa12d
     "vue-eslint-parser": "^10.5.1",
     "vue-loader": "^17.4.2",
     "vue-style-loader": "^4.1.3",
