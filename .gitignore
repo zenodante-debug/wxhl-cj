@@ -25,3 +25,15 @@ cloudflare/wxhl-cygf/.wxhl-cygf-admin-key.txt
 
 # 图床 API key（imgur.la，本地留存，勿提交）
 cloudflare/wxhl-cygf/.imagebed-api-key.txt
+
+# 迭代临时备份目录
+.wxhl-*-backup/
+
+# 导出的酒馆助手单文件 JSON（本地留存，不入库）
+dist/wxhl-003/酒馆助手脚本-*.json
+
+# 模板示例项目构建产物（CI 不产出，避免本地重编污染状态）
+dist/前端界面示例/
+dist/脚本示例/
+dist/角色卡示例/
+dist/流式楼层界面示例/

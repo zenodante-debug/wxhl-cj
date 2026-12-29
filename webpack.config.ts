@@ -78,9 +78,12 @@ function glob_script_files() {
   return results;
 }
 
+// 单独交付指定项目（WXHL_PHONE_ONLY=1 或 WXHL_ONLY=wxhl-nr）时，只写入对应 dist，跳过全库同步、schema 和类型文件生成。
+const onlyTarget = process.env.WXHL_ONLY?.trim() || (process.env.WXHL_PHONE_ONLY === '1' ? 'wxhl-003' : '');
+const singleEntryOnly = onlyTarget !== '';
 const config: Config = {
   port: 6621,
-  entries: glob_script_files().map(parse_entry),
+  entries: (singleEntryOnly ? [path.join('src', onlyTarget, 'index.ts')] : glob_script_files()).map(parse_entry),
 };
 
 let io: Server;
@@ -236,6 +239,10 @@ function wxhl_wrapper(wrapper: WxhlWrapper) {
       );
     });
   };
+}
+
+function cssLoader(mode: string) {
+  return { loader: 'css-loader', options: { url: false, ...(mode === 'production' && { sourceMap: false }) } };
 }
 
 function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Configuration {
@@ -409,7 +416,7 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.vue\.s(a|c)ss$/,
                     use: [
                       { loader: 'vue-style-loader', options: { ssrId: true } },
-                      { loader: 'css-loader', options: { url: false } },
+                      cssLoader(argv.mode),
                       'postcss-loader',
                       'sass-loader',
                     ],
@@ -419,7 +426,7 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.vue\.css$/,
                     use: [
                       { loader: 'vue-style-loader', options: { ssrId: true } },
-                      { loader: 'css-loader', options: { url: false } },
+                      cssLoader(argv.mode),
                       'postcss-loader',
                     ],
                     exclude: /node_modules/,
@@ -428,7 +435,7 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.s(a|c)ss$/,
                     use: [
                       'style-loader',
-                      { loader: 'css-loader', options: { url: false } },
+                      cssLoader(argv.mode),
                       'postcss-loader',
                       'sass-loader',
                     ],
@@ -436,7 +443,7 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                   },
                   {
                     test: /\.css$/,
-                    use: ['style-loader', { loader: 'css-loader', options: { url: false } }, 'postcss-loader'],
+                    use: ['style-loader', cssLoader(argv.mode), 'postcss-loader'],
                     exclude: /node_modules/,
                   },
                 ] as any[])
@@ -445,7 +452,7 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.s(a|c)ss$/,
                     use: [
                       MiniCssExtractPlugin.loader,
-                      { loader: 'css-loader', options: { url: false } },
+                      cssLoader(argv.mode),
                       'postcss-loader',
                       'sass-loader',
                     ],
@@ -455,7 +462,7 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.css$/,
                     use: [
                       MiniCssExtractPlugin.loader,
-                      { loader: 'css-loader', options: { url: false } },
+                      cssLoader(argv.mode),
                       'postcss-loader',
                     ],
                     exclude: /node_modules/,
@@ -495,11 +502,10 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
     )
       .concat(
         { apply: watch_tavern_helper },
-        { apply: schema_dump },
-        { apply: tavern_sync },
+        ...(singleEntryOnly ? [] : [{ apply: schema_dump }, { apply: tavern_sync }]),
         new VueLoaderPlugin(),
         unpluginAutoImport({
-          dts: true,
+          dts: !singleEntryOnly,
           dtsMode: 'overwrite',
           imports: [
             'vue',
@@ -513,7 +519,7 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
           ],
         }),
         unpluginVueComponents({
-          dts: true,
+          dts: !singleEntryOnly,
           syncMode: 'overwrite',
           // globs: ['src/panel/component/*.vue'],
           resolvers: [VueUseComponentsResolver(), VueUseDirectiveResolver()],
