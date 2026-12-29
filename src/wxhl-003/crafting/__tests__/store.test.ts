@@ -260,7 +260,7 @@ describe('C2 · 自定义道具名不再被拒（v2.1 的目的就是 AI 自创�
   });
 
   it('入参透传（C5）：DesignTarget 原样交给 generateBlueprint（种类/设计要求/核心材料[]/名称 不被改写）', async () => {
-    genMock.mockResolvedValue({ ok: true, 数据: 图纸('浮游炮', '装备', { 参照模板: '突击步枪' }), clamped: [] });
+    genMock.mockResolvedValue({ ok: true, 数据: 图纸('浮游炮', '装备', { 参照模板: '弩' }), clamped: [] });
     const s = useCraftingStore();
     const t = 目标('浮游炮', '装备', {
       种类: '浮游炮', 核心材料: ['精铁', '兽骨'], 设计要求: '要能连射', 阶位: 2, 品质: '紫色',
@@ -297,11 +297,11 @@ describe('C1 · 道具定价走结构化基准（不再按成品名查 GOODS_UNI
     expect(当前UP()).toBe(19600); // 20000 − 400
   });
 
-  it('装备不受影响：仍走 EQUIP_MID（金色一阶武器 600 × 2 × 1 = 1200）', async () => {
+  it('装备走 EQUIP_MID（金色一阶武器 2250 × 2 × 1 = 4500）', async () => {
     genMock.mockResolvedValue({ ok: true, 数据: 图纸('狼王牙刃', '装备'), clamped: [] });
     const s = useCraftingStore();
     expect(await s.designBlueprint(目标('狼王牙刃', '装备'))).toBe(true);
-    expect(当前UP()).toBe(18800); // 20000 − 1200
+    expect(当前UP()).toBe(15500); // 20000 − 4500
     expect(当前背包()[blueprintItemName('狼王牙刃')].图纸数据.配方.参照模板).toBe('短剑');
   });
 });
@@ -309,16 +309,16 @@ describe('C1 · 道具定价走结构化基准（不再按成品名查 GOODS_UNI
 describe('确认框 · 数值来源必须在付费那一刻可见（v2.1 名字与数值分家）', () => {
   it('装备：种类名与「数值参照」分列，数值取自武器表实算', async () => {
     genMock.mockResolvedValue({
-      ok: true, 数据: 图纸('浮游炮', '装备', { 装备基础: '浮游炮', 参照模板: '突击步枪' }), clamped: [],
+      ok: true, 数据: 图纸('浮游炮', '装备', { 装备基础: '浮游炮', 参照模板: '弩' }), clamped: [],
     });
     const s = useCraftingStore();
     expect(await s.designBlueprint(目标('浮游炮', '装备', { 种类: '浮游炮' }))).toBe(true);
-    // 突击步枪 一阶 = [3 骰, d6, 倍率 0.5, 负重 4kg]；金色升两档骰面 → d6→d10
-    expect(确认框).toContain('装备·武器（种类：浮游炮） ｜ 数值参照【突击步枪】→ 伤害骰 3d10 / 倍率 0.5 / 负重 4kg');
+    // 弩一阶 3d8，金色升三档至 d20。
+    expect(确认框).toContain('装备·武器（种类：浮游炮） ｜ 数值参照【弩】→ 伤害骰 3d20 / 倍率 1 / 负重 8kg');
     // 武器这行的三个数字都不波动（伤害骰/倍率/负重）→ 不该出现波动说明（见下面的波动说明用例）
     expect(确认框).not.toContain('成功档 80%~100% 波动');
     // 同一份摘要也是图纸物品的「描述」，两处同源（AI 自创的种类名绝不冒充数值来源）
-    expect(当前背包()[blueprintItemName('浮游炮')].描述).toContain('数值参照【突击步枪】→ 伤害骰 3d10');
+    expect(当前背包()[blueprintItemName('浮游炮')].描述).toContain('数值参照【弩】→ 伤害骰 3d20');
   });
 
   it('道具：展示 道具类型 + 固定值 + 关联属性', async () => {
@@ -361,8 +361,8 @@ describe('确认框 · 数值来源必须在付费那一刻可见（v2.1 名字�
     });
     const s = useCraftingStore();
     expect(await s.designBlueprint(目标('狼皮甲', '装备', { 装备子类: '防具', 种类: '兽皮甲' }))).toBe(true);
-    // armorStats('轻装', 一阶, 金色) = 防御 3 / 闪避 3 / 负重 2
-    expect(确认框).toContain('数值参照【轻装】→ 装备防御 3 / 闪避 3（成功档 80%~100% 波动） / 负重 2kg');
+    // armorStats('轻装', 一阶, 金色) = 防御 5 / 闪避 4 / 负重 2
+    expect(确认框).toContain('数值参照【轻装】→ 装备防御 5 / 闪避 4（成功档 80%~100% 波动） / 负重 2kg');
   });
 
   it('恢复MP 与恢复HP 同口径（固定值当基准恢复量，过 fluctuate）', async () => {

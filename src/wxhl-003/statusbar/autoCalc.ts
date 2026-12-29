@@ -1,6 +1,31 @@
 import { 位阶修正值系数, 位阶属性软上限, 位阶档位, 位阶等级上限 } from './tier';
 import { 计算战斗衍生 } from './derivedCombat';
 import { hasContractorData } from '../mvuRead';
+import { 回廊态度, 解析成长场次 } from '../crTable';
+import { 清理离本 } from '../sessionLock';
+
+/* ==================== 05 成长生命与新手折半 ==================== */
+/** 契约者职业主属性为 CON 时，按位阶乘以 1.10 / 1.20 / 1.30 / 1.40 / 1.50（超脱同 1.50） */
+export function 计算主CON生命倍率后上限(entity: any, hp: number): number {
+  const jobName = entity?.职业?.名称;
+  if (!jobName || jobName === '无' || entity?.职业?.主属性加成?.属性 !== 'CON') return hp;
+  const tierIdx = Math.min(4, 位阶档位(entity?.头部?.阶位) ?? 0);
+  return Math.floor((hp * (11 + tierIdx)) / 10);
+}
+
+/** 最终最大 HP：契约者套主 CON 职业倍率；S49 C1 新手主线敌人单管折半（【新手保护豁免】除外） */
+export function 计算最终HP上限(entity: any, contractor: any, rawHpMax: number, isContractor: boolean): number {
+  if (isContractor) return 计算主CON生命倍率后上限(entity, rawHpMax);
+  const kind = String(_.get(entity, '类型', ''));
+  if (
+    ['杂兵', '精英', 'BOSS'].includes(kind) &&
+    解析成长场次(contractor).新手 &&
+    !String(_.get(entity, '构筑', '')).includes('【新手保护豁免】')
+  ) {
+    return Math.max(1, Math.floor(rawHpMax / 2));
+  }
+  return rawHpMax;
+}
 
 /* ==================== 实体类型 / 位阶工具 ==================== */
 export function getEntityMode(entity: any): 'enemy' | 'player' {
@@ -29,8 +54,50 @@ export function softCapOf(rankStr: string): number {
 }
 
 /* ==================== 纯实体自动代算（无 DOM 依赖） ==================== */
-export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string): boolean {
-  const entity = _.get(stat_data, basePath);
+const 已补差 = new WeakMap<object, { old: object; value: number }>();
+
+function 已倒下(e: any): boolean {
+  return ['死亡', '稳定', '濒死'].includes(e?.状态?.生命状态) || !!e?.状态?.特殊状态?.濒死判定;
+}
+
+/** 特质名和描述按条判断，避免无关特质或构筑中的属性名改变破限范围。 */
+function 破限属性(entity: any) {
+  const traits = entity.特殊资源?.特质;
+  const texts = traits && typeof traits === 'object'
+    ? Object.entries(traits).map(([key, value]) => key + ' ' + (typeof value === 'string' ? value : JSON.stringify(value)))
+    : [String(traits ?? '')];
+  texts.push(String(entity.构筑 ?? ''));
+  const attrs = { STR: /STR|力量/i, AGI: /AGI|敏捷/i, CON: /CON|体质|体力/i, PER: /PER|感知/i };
+  const exempt = new Set<string>();
+  for (const text of texts) {
+    if (!/破限|(?:无视|突破)(?:各阶位)?(?:裸)?(?:基础)?(?:属性)?软上限|凌驾规则/.test(text)) continue;
+    const matches = Object.entries(attrs).filter(([, pattern]) => pattern.test(text));
+    if (matches.length !== 1 || /全属性|全四维|所有属性/.test(text)) return new Set(Object.keys(attrs));
+    exempt.add(matches[0][0]);
+  }
+  return exempt;
+}
+
+const 位阶机动 = [0, 5, 15, 30, 50] as const;
+const 灵魂绑定原重 = /【灵魂绑定[·•.\s]*原重\s*(\d+(?:\.\d+)?)\s*kg】/i;
+
+function 势能负重(eq: any, weight: number): number {
+  const effect = eq?.效果;
+  const effects = effect && typeof effect === 'object' ? Object.entries(effect).flat().join(' ') : String(effect ?? '');
+  const match = 灵魂绑定原重.exec(String(eq?.描述 ?? '')) ?? 灵魂绑定原重.exec(effects);
+  const original = Number(match?.[1]);
+  return Number.isFinite(original) && weight < original ? original : weight;
+}
+
+function 世界敌意(c: any): number {
+  return Math.min(100, Math.max(0, Number(c?.特殊资源?.其他?.世界敌意?.当前 ?? 0)));
+}
+
+export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string, oldData?: any): boolean {
+  const enemyRoot = '契约者.副本角色.';
+  const path = basePath.startsWith(enemyRoot) ? ['契约者', '副本角色', basePath.slice(enemyRoot.length)] : basePath;
+  const entity = _.get(stat_data, path);
+  const oldEntity = _.get(oldData, path);
   if (!entity) return false;
 
   const 衍生快照 = JSON.stringify([
@@ -40,7 +107,7 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
     _.get(entity, '状态.生命状态'),
   ]);
 
-  const isPlayerMode = getEntityMode(entity) === 'player';
+  const isPlayerMode = !basePath.startsWith('契约者.副本角色.') && getEntityMode(entity) === 'player';
   const hpFactor = getHpFactor(entity);
   const rankStr = _.get(entity, '头部.阶位', '一阶');
   let changed = false;
@@ -132,8 +199,7 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
     }
 
     const cr = Number(_.get(entity, '头部.CR', 3.0)) || 3.0;
-    const att =
-      cr >= 10 ? '炼狱' : cr >= 9 ? '期待' : cr >= 7 ? '重视' : cr >= 5 ? '关注' : cr >= 3 ? '观察' : '漠视';
+    const att = 回廊态度(cr);
     if (att !== _.get(entity, '头部.回廊态度', '')) {
       _.set(entity, '头部.回廊态度', att);
       changed = true;
@@ -144,6 +210,7 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
   let eqDef = 0;
   let eqDodge = 0;
   let eqWeight = 0;
+  let momentumWeight = 0;
   const slots = ['头部', '躯干', '手部', '下装', '饰品', '主武器', '副武器'];
 
   slots.forEach(slot => {
@@ -152,13 +219,13 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
     const mVal = Number(_.get(eq, '主属性加成', 0)) || 0;
     const sAttr = _.get(eq, '副属性', '');
     const sVal = Number(_.get(eq, '副属性加成', 0)) || 0;
-    const eqEnchant = Number(_.get(eq, '强化等级', 0)) || 0;
     if (eqBonus[mAttr] !== undefined) eqBonus[mAttr] += mVal;
     if (eqBonus[sAttr] !== undefined) eqBonus[sAttr] += sVal;
-    if (slot !== '主武器' && slot !== '副武器' && slot !== '饰品') eqDef += eqEnchant;
     eqDef += Number(_.get(eq, '装备防御', 0)) || 0;
     eqDodge += Number(_.get(eq, '装备闪避', 0)) || 0;
-    eqWeight += Number(_.get(eq, '负重', 0)) || 0;
+    const weight = Number(eq?.负重) || 0;
+    eqWeight += weight;
+    momentumWeight += 势能负重(eq, weight);
   });
 
   const extraHp = Number(_.get(entity, '衍生属性.HP额外加成', 0)) || 0;
@@ -223,11 +290,16 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
   const bmPer = bloodBonusStr.match(/(?:感知|PER)\s*[+加]?\s*(\d+)/i);
   if (bmPer) bloodVal.PER += parseInt(bmPer[1]) || 0;
 
+  const exempt = isPlayerMode ? 破限属性(entity) : undefined;
+  const cap = softCapOf(rankStr);
   ['STR', 'AGI', 'CON', 'PER'].forEach(attr => {
-    let base = Number(_.get(entity, '属性.基础.' + attr, 5)) || 5;
-    if (isPlayerMode && base > softCapOf(rankStr)) {
-      base = softCapOf(rankStr);
+    const raw = Number(_.get(entity, '属性.基础.' + attr, 5));
+    // AGI、STR 的 0 是有效值，移动和零负重上限都必须按实际数值计算。
+    let base = raw === 0 && (attr === 'STR' || attr === 'AGI') ? 0 : raw || 5;
+    if (isPlayerMode && base > cap && !exempt?.has(attr)) {
+      base = cap;
       _.set(entity, '属性.基础.' + attr, base);
+      changed = true;
     }
     const customBonus = Number(_.get(entity, '属性.自定义加成.' + attr, 0)) || 0;
     const 结构化加成 = eqBonus[attr] + jobBonus[attr] + tbVal[attr] + bloodVal[attr];
@@ -237,35 +309,44 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
 
   const aCon = Number(_.get(entity, '属性.实际.CON', 5)) || 5;
   const aPer = Number(_.get(entity, '属性.实际.PER', 5)) || 5;
-  const aAgi = Number(_.get(entity, '属性.实际.AGI', 5)) || 5;
-  const aStr = Number(_.get(entity, '属性.实际.STR', 5)) || 5;
+  const aAgi = Number(_.get(entity, '属性.实际.AGI', 5));
+  const aStr = Number(_.get(entity, '属性.实际.STR', 5));
   const bAgi = Number(_.get(entity, '属性.基础.AGI', 5)) || 5;
   const bCon = Number(_.get(entity, '属性.基础.CON', 5)) || 5;
   const bStr = Number(_.get(entity, '属性.基础.STR', 5)) || 5;
   const bPer = Number(_.get(entity, '属性.基础.PER', 5)) || 5;
 
   const oldHpMax = Number(_.get(entity, '衍生属性.HP_最大', 0)) || 0;
-  const oldMpMax = Number(_.get(entity, '衍生属性.MP_最大', 0)) || 0;
-  const oldSpMax = Number(_.get(entity, '衍生属性.耐力_最大', 0)) || 0;
-
   const rankMul = getRankMultiplier(rankStr);
-  const conMod = (aCon - 5) * rankMul;
-  const perMod = (aPer - 5) * rankMul;
-  const agiMod = (aAgi - 5) * rankMul;
-  const strMod = (aStr - 5) * rankMul;
+  const conMod = Math.max(0, aCon - 5) * rankMul;
+  const perMod = Math.max(0, aPer - 5) * rankMul;
+  const agiMod = Math.max(0, aAgi - 5) * rankMul;
+  const strMod = Math.max(0, aStr - 5) * rankMul;
   _.set(entity, '属性.属性修正值', { STR: strMod, AGI: agiMod, CON: conMod, PER: perMod });
 
-  const hpMax = (conMod + 5) * hpFactor + extraHp;
-  const mpMax = perMod * 10 + extraMp;
-  const spMax = (conMod + 5) * 10 + extraSp;
+  // 两次投影共用当前职业、装备、状态和额外加成，只有敌意裸值不同。
+  function 上限(con: number, per: number) {
+    return {
+      hp: 计算最终HP上限(entity, stat_data.契约者, (con + 5) * hpFactor + extraHp, isPlayerMode),
+      mp: per * 10 + extraMp,
+      sp: (con + 5) * 10 + extraSp,
+    };
+  }
+  const { hp: hpMax, mp: mpMax, sp: spMax } = 上限(conMod, perMod);
   _.set(entity, '衍生属性.HP_最大', hpMax);
   _.set(entity, '衍生属性.MP_最大', mpMax);
   _.set(entity, '衍生属性.耐力_最大', spMax);
 
   const defBase = Math.floor((conMod + 5) * 0.2) + extraDef + eqDef;
-  const dodge = Math.floor(10 + agiMod * 0.5 + extraDodge + eqDodge);
-  const move = 5 + agiMod + extraMove;
   const maxLoad = aStr * 5 + extraLoad;
+  const overSteps = eqWeight > maxLoad ? Math.ceil((eqWeight - maxLoad) / Math.max(maxLoad * 0.1, 1)) : 0;
+  const over = Math.max(0, 1 - 0.15 * overSteps);
+  const mobility = 位阶机动[Math.min(4, 位阶档位(rankStr) ?? 0)];
+  // 只削减守方的闪避贡献。命中、先攻、反应等仍取原属性修正。
+  const dodgePercent = [35, 40][位阶档位(rankStr) ?? 0] ?? 50;
+  const dodgeBase = 10 + (agiMod * dodgePercent) / 100 + extraDodge + eqDodge;
+  const dodge = eqWeight > 1.5 * maxLoad ? 0 : Number((dodgeBase * over).toFixed(8));
+  const move = eqWeight > 1.5 * maxLoad ? 1 : (5 + Math.floor(aAgi / 5) + mobility + extraMove) * over;
 
   _.set(entity, '衍生属性.闪避值', dodge);
   _.set(entity, '衍生属性.移动距离', move);
@@ -279,7 +360,10 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
     基础STR: bStr,
     基础PER: bPer,
     防御: defBase,
-    负重kg: eqWeight,
+    CON修正: conMod,
+    重装资格: jobMAttr === 'STR' || String(_.get(entity, '构筑', '')).includes('【重装资格】'),
+    清空防御: Object.prototype.hasOwnProperty.call(_.get(entity, '状态.特殊状态', {}) || {}, '无暇赴死'),
+    负重kg: momentumWeight,
     减伤率额外加成: extraReduce,
     暴击率额外加成: extraCritRate,
     暴击倍率额外加成: extraCritMult,
@@ -303,13 +387,36 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
   let mpc = Number(_.get(entity, '衍生属性.MP_当前', 0)) || 0;
   let spc = Number(_.get(entity, '衍生属性.耐力_当前', 0)) || 0;
 
-  if (oldHpMax === 0 && hpMax > 0) hpc = hpMax;
-  if (oldMpMax === 0 && mpMax > 0) mpc = mpMax;
-  if (oldSpMax === 0 && spMax > 0) spc = spMax;
+  const prevLifeState = String(entity.状态?.生命状态 ?? '');
+  const 首次建档 = oldHpMax === 0 && !已倒下(entity) && !oldEntity && hpc === 0;
+  if (prevLifeState === '死亡') hpc = 0;
+  else if (首次建档 && hpMax > 0) {
+    hpc = hpMax;
+    if (!mpc) mpc = mpMax;
+    if (!spc) spc = spMax;
+  }
 
-  if (hpMax > oldHpMax && oldHpMax > 0) hpc += hpMax - oldHpMax;
-  if (mpMax > oldMpMax && oldMpMax > 0) mpc += mpMax - oldMpMax;
-  if (spMax > oldSpMax && oldSpMax > 0) spc += spMax - oldSpMax;
+  const before = 世界敌意(oldData?.契约者);
+  const after = 世界敌意(stat_data.契约者);
+  const last = 已补差.get(entity);
+  if (
+    basePath.startsWith(enemyRoot) && after > before &&
+    oldEntity?.衍生属性?.HP_当前 > 0 && hpc > 0 && !已倒下(oldEntity) && !已倒下(entity) &&
+    !(last?.old === oldEntity && last?.value === after)
+  ) {
+    const 基值 = /\[敌意基值\s+STR\/AGI\/CON\/PER=\d+\/\d+\/(\d+)\/(\d+)\]/.exec(String(entity.构筑));
+    if (基值) {
+      const 投影 = (w: number) => 上限(
+        Math.max(0, Math.floor(+基值[1] * (100 + w) / 100) + aCon - bCon - 5) * rankMul,
+        Math.max(0, Math.floor(+基值[2] * (100 + w) / 100) + aPer - bPer - 5) * rankMul,
+      );
+      const 上次 = 投影(before), 本次 = 投影(after);
+      hpc += Math.max(0, 本次.hp - 上次.hp);
+      mpc += Math.max(0, 本次.mp - 上次.mp);
+      spc += Math.max(0, 本次.sp - 上次.sp);
+      已补差.set(entity, { old: oldEntity, value: after });
+    }
+  }
 
   if (hpc > hpMax) hpc = hpMax;
   if (mpc > mpMax) mpc = mpMax;
@@ -321,7 +428,8 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
 
   const ratio = hpc / Math.max(hpMax, 1);
   let lifeState = '健康';
-  if (hpc <= 0) lifeState = '濒死';
+  if (prevLifeState === '死亡') lifeState = '死亡';
+  else if (hpc <= 0) lifeState = '濒死';
   else if (ratio <= 0.3) lifeState = '重伤';
   else if (ratio <= 0.7) lifeState = '受伤';
   _.set(entity, '状态.生命状态', lifeState);
@@ -340,14 +448,15 @@ export function applyAutoLevelAndDerivedStats(stat_data: any, basePath: string):
   return changed;
 }
 
-export function recalcAllEntities(stat_data: any): boolean {
-  if (!stat_data || !stat_data.契约者) return false;
-  let changed = false;
-  if (applyAutoLevelAndDerivedStats(stat_data, '契约者')) changed = true;
+export function recalcAllEntities(stat_data: any, oldData?: any): boolean {
+  if (!stat_data?.契约者) return false;
+  const old = oldData?.契约者;
+  let changed = 清理离本(stat_data.契约者, old?.当前世界, old?.当前副本任务?.主线任务?.说明);
+  if (applyAutoLevelAndDerivedStats(stat_data, '契约者', oldData)) changed = true;
   ['小队.成员', '其他契约者', '副本角色'].forEach(container => {
     const obj = _.get(stat_data, '契约者.' + container, {});
     Object.keys(obj).forEach(k => {
-      if (applyAutoLevelAndDerivedStats(stat_data, '契约者.' + container + '.' + k)) changed = true;
+      if (applyAutoLevelAndDerivedStats(stat_data, '契约者.' + container + '.' + k, oldData)) changed = true;
     });
   });
   return changed;
@@ -356,12 +465,12 @@ export function recalcAllEntities(stat_data: any): boolean {
 let autoCalcBusy = false;
 
 /** 后台常驻 MVU 自动代算（带幂等检查与防重入锁） */
-export async function syncMvuAutoCalc(vars?: any): Promise<boolean> {
+export async function syncMvuAutoCalc(vars?: any, oldVars?: any): Promise<boolean> {
   if (autoCalcBusy || typeof Mvu === 'undefined') return false;
   autoCalcBusy = true;
   try {
     const target = vars && vars.stat_data ? vars : Mvu.getMvuData({ type: 'message', message_id: 'latest' });
-    if (hasContractorData(target) && recalcAllEntities(target.stat_data)) {
+    if (hasContractorData(target) && recalcAllEntities(target.stat_data, oldVars?.stat_data)) {
       await Mvu.replaceMvuData(target, { type: 'message', message_id: 'latest' });
       return true;
     }
@@ -372,4 +481,25 @@ export async function syncMvuAutoCalc(vars?: any): Promise<boolean> {
   } finally {
     autoCalcBusy = false;
   }
+}
+
+const observers = new Set<(vars: any) => void>();
+let subscription: EventOnReturn | undefined;
+
+/** 外壳与状态栏共用一个 MVU 更新入口，先代算再刷新两个视图。 */
+export function subscribeAutoCalc(refresh: (vars: any) => void) {
+  subscription ??= eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, async (vars, oldVars) => {
+    await syncMvuAutoCalc(vars, oldVars);
+    for (const render of observers) render(vars);
+  });
+  observers.add(refresh);
+  return {
+    stop() {
+      observers.delete(refresh);
+      if (!observers.size) {
+        subscription?.stop();
+        subscription = undefined;
+      }
+    },
+  };
 }

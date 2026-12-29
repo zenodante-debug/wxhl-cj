@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { buildEnterPrompt } from '../dungeonGen';
 import { DungeonGenResultSchema } from '../dungeonRules';
+import { resolveContractorCount } from '../dungeonTagged';
 import { useDungeonGenStore, useForumStore, type RolledDungeon } from '../store';
 
 const 结果JSON = JSON.stringify({
@@ -76,7 +77,25 @@ describe('副本生成 · 偏向生成期生效 / 初始身份 / 战前货币进
     (globalThis as any).getCurrentMessageId = () => -1;
     (globalThis as any).toastr = new Proxy({}, { get: () => () => {} });
     (globalThis as any).SillyTavern = { getCurrentChatId: () => 'chat-1' };
-    (globalThis as any).generateRaw = vi.fn(async () => 结果JSON);
+    (globalThis as any).generateRaw = vi.fn(async () => {
+      const base = JSON.parse(结果JSON);
+      const build = useDungeonGenStore().current?.build;
+      if (build) {
+        const expected =
+          build.规则版本 === 'tagged' && build.主标签编号 === '7-6'
+            ? 0
+            : build.是新手副本
+              ? 1
+              : Math.max(0, resolveContractorCount(build) - 1);
+        base.其他契约者 = Array.from({ length: expected }, (_, i) => ({
+          真名: `同行契约者${i + 1}`,
+          称号: '无',
+          等级: 11,
+          阵营: '中立方',
+        }));
+      }
+      return JSON.stringify(base);
+    });
     (globalThis as any).Mvu = {
       getMvuData: () => 存档对象,
       replaceMvuData: async (mvu: any) => { 存档对象 = mvu; },

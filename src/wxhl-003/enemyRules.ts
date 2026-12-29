@@ -11,6 +11,9 @@
 // ================================================================
 
 import { 归一位阶 } from './dice';
+import { 解析本场, type 敌人成长锚定 } from './crTable';
+import { applyAutoLevelAndDerivedStats } from './statusbar/autoCalc';
+import { 位阶档位 } from './statusbar/tier';
 
 /** 副本角色的三个固定类型, 顺序即生成顺序（杂兵 → 精英 → BOSS） */
 export const ENEMY_KINDS = ['杂兵', '精英', 'BOSS'] as const;
@@ -34,8 +37,8 @@ const 自定义加成Schema = z.object({
 }).prefault({});
 
 /**
- * 衍生属性的 7 个「额外加成」字段 —— **只有这 7 个白名单字段允许 AI 写入**。
- * HP_最大 / MP_最大 / 耐力_最大 / 防御 / 闪避值 / 移动距离 / 负重_上限 一律不在此列（前端代算）。
+ * 衍生属性的 15 个「额外加成」字段 —— **只有这 15 个白名单字段允许 AI 写入**（13.1 攻防与等级成长版口径）。
+ * HP_最大 / MP_最大 / 耐力_最大 / 防御 / 闪避值 / 移动距离 / 负重_上限 等衍生结果一律不在此列（前端代算）。
  */
 const 衍生额外加成Schema = z.object({
   HP额外加成: z.coerce.number().prefault(0),
@@ -45,6 +48,14 @@ const 衍生额外加成Schema = z.object({
   闪避额外加成: z.coerce.number().prefault(0),
   移动距离额外加成: z.coerce.number().prefault(0),
   负重额外加成: z.coerce.number().prefault(0),
+  减伤率额外加成: z.coerce.number().prefault(0),
+  暴击率额外加成: z.coerce.number().prefault(0),
+  暴击倍率额外加成: z.coerce.number().prefault(0),
+  行动次数额外加成: z.coerce.number().prefault(0),
+  韧性额外加成: z.coerce.number().prefault(0),
+  穿甲率额外加成: z.coerce.number().prefault(0),
+  重装势能额外加成: z.coerce.number().prefault(0),
+  常驻真实防御额外加成: z.coerce.number().prefault(0),
 });
 
 /**
@@ -90,13 +101,9 @@ export type GeneratedEnemy = EnemyGenResult['敌人'][number];
 const 装备槽顺序 = ['头部', '躯干', '手部', '下装', '饰品', '主武器', '副武器'] as const;
 
 /**
- * 衍生属性的 7 个「额外加成」白名单键 —— **从 schema 派生**, 不再手工双写。
- *
- * 手工维护两份 7 键清单只靠注释维系: 将来给 schema 加了第 8 个键而漏改清单,
- * `mapEnemyToVariables` 的白名单重建会**静默丢弃**该字段（变量少一项、前端加不上）, 且测试不会红。
- * 派生自 `Object.keys(schema.shape)` 后, 加键自动生效, 漂移不可能发生。
+ * 衍生属性的 15 个「额外加成」白名单键 —— **从 schema 派生**, 不再手工双写。
  */
-const 衍生额外加成键 = Object.keys(衍生额外加成Schema.shape) as (keyof z.output<typeof 衍生额外加成Schema>)[];
+export const 衍生额外加成键 = Object.keys(衍生额外加成Schema.shape) as (keyof z.output<typeof 衍生额外加成Schema>)[];
 
 /**
  * 把单个副本角色映射成 `契约者.副本角色.<名称>` 的实体对象（键名对齐用户 schema 的 `实体Schema`）。
@@ -168,15 +175,6 @@ function 印数(值: unknown): string {
 }
 
 /**
- * 回退（未代算）模式下渲染一个**自算**数值。
- * 阶位可识别时它是有限数, 原样打印; 阶位不可识别时 `算衍生` 给的是 `undefined`
- * → 印 `—`。类型上只有这两种可能, 故不做 `Number.isFinite` 兜底。
- */
-function 印自算(值: number | undefined): string {
-  return 值 === undefined ? '—' : String(值);
-}
-
-/**
  * 把「效果」渲染成 `效果名--效果内容`, 多个效果用 `；` 分隔。
  * 这是用户规则里 `[技能]` 行的形状（`--` 是效果名与内容之间的固定分隔）。
  */
@@ -239,33 +237,10 @@ function 装备条目(数据: unknown): string {
   return 部件.length > 0 ? `${名称}（${部件.join('·')}）` : 名称;
 }
 
-/** 汇总七个槽位的装备防御 / 装备闪避绝对值（AI 已按公式算好, 前端只做 Σ 累加） */
-function 汇总装备防闪(装备: unknown): { 防御: number; 闪避: number } {
-  let 防御 = 0;
-  let 闪避 = 0;
-  if (!装备 || typeof 装备 !== 'object') return { 防御, 闪避 };
-  for (const 槽 of 装备槽顺序) {
-    const 数据 = (装备 as Record<string, any>)[槽];
-    if (!数据 || typeof 数据 !== 'object') continue;
-    if (typeof 数据.装备防御 === 'number' && Number.isFinite(数据.装备防御)) 防御 += 数据.装备防御;
-    if (typeof 数据.装备闪避 === 'number' && Number.isFinite(数据.装备闪避)) 闪避 += 数据.装备闪避;
-  }
-  return { 防御, 闪避 };
+// 保留严格的阶位别名校验。超脱沿用状态栏的修正系数 20、五阶机动。
+function 敌人档位(rank: string) {
+  return 位阶档位(rank) === 5 ? 5 : 归一位阶(rank);
 }
-
-/**
- * 位阶修正值系数（用户规则 6-2）：一阶1 / 二阶2 / 三阶4 / 四阶7 / 五阶11。下标即 `归一位阶` 的返回值
- */
-const 位阶修正系数 = [1, 2, 4, 7, 11];
-
-// 阶位写法归一**不再由本模块自己做** —— 统一走 `dice.ts` 的 `归一位阶`
-// （汉字 / `N阶` / 裸数字 `N` / 前导「第」/ 全角 / 繁体「階」…都认）。
-// 归一后仍认不出的（`'无'`、`'六阶'`、拼错、字段缺失）＝**阶位不可识别**,
-// 此时派生数值一律印 `—` —— 绝不 `?? 1` 静默按一阶算（五阶真实系数是 11, 按 1 算
-// 会让 最大MP 差 11 倍, 却给出一个"像真的"的数）。
-
-/** 最大HP 的类型系数（用户规则 6-2）：杂兵8 / 精英10 / BOSS20 —— 本模块只生成这三种 */
-const HP系数: Record<EnemyKind, number> = { 杂兵: 8, 精英: 10, BOSS: 20 };
 
 /**
  * 面板用的衍生属性计算结果。
@@ -318,19 +293,14 @@ export type 回读实体 = Record<string, any>;
  *     反例（合法）: 一阶 · 杂兵 · Lv.1, 四维 `{STR:0, AGI:39, CON:0, PER:0}`（总和 38.8 ≈ 39 ✅）,
  *     `闪避额外加成 = −27`, 其余额外加成 0, 无装备 →
  *     `HP_最大 = ((0−5)+5)×8 = 0`、`MP_最大 = (0−5)×1×10 = −50`、`负重_上限 = 0×5 = 0`、
- *     `闪避值 = 10 + ⌊(39−5)×1×0.5⌋ + (−27) = 10 + 17 − 27 = 0`
+ *     `闪避值 = 10 + (39−5)×0.35 − 27 = −5.1（未计软上限）`
  *     —— **四信号全 ≤ 0, 但前端确实跑完了**。
  *   前提③ **Σ装备闪避 ≥ 0**。步骤二明文允许重装/极重的 `装备闪避` 写负数（见上面的防闪公式）。
  *
  * 三条前提成立时: 四维都 ≥ 0 且不可能全 0（前提①）, 被 dump 空的维度必然把点数分到别处,
  * 而 CON / STR / PER / AGI 分别由 `HP_最大` / `负重_上限` / `MP_最大` / `闪避值` 兜住。
  * `闪避值` 是最硬的兜底, 但**它并非无条件 > 0**:
- *   · 一阶 `AGI = 0` 时 `闪避值 = 10 + ⌊−5×1×0.5⌋ = 10 − 3 = 7`, 这只在 `Σ装备闪避 = 0`
- *     且 `闪避额外加成 = 0` 时成立; 一旦重装/极重装甲堆叠就会被压到 ≤ 0
- *     （一阶 4 个防具槽全极重 → `Σ装备闪避 = 4×⌊7×0.6²×1×(−0.5)⌋ = 4×(−2) = −8`,
- *     此时一阶 AGI=0 的 `闪避值 = 10 + ⌊−2.5⌋ − 8 = −1`）;
- *   · 二阶 `AGI = 0` 时 `闪避值 = 10 + ⌊−5×2×0.5⌋ = 5`, 同样以额外/装备为 0 为条件。
- * 换句话说, 只有极重装甲堆叠 + 负额外加成这种极端叠加才可能把 `闪避值` 压到 ≤ 0,
+ *   AGI ≤ 5 时修正归零，闪避基值为 10。装备负值、负额外加成或超重都可能使闪避 ≤ 0。
  * 那种情况下要靠「补满总和必须把点数放进 STR/CON/PER」来兜。
  * ⚠️ 「总和下限 ⇒ 至少一维 ≥ 8」本身并**不**保证那一维是 STR 或 PER,
  * 所以不能只靠 `负重_上限` / `MP_最大` 两项, 必须四条一起看。
@@ -347,79 +317,24 @@ export function 前端已代算(实体: 回读实体 | undefined | null): boolea
     || 取数(衍生?.负重_上限, 0) > 0;
 }
 
-/** 算衍生 的原始输入 —— 四维 / 阶位 / 类型 / 装备 / 额外加成, 与实体结构解耦 */
-interface 衍生输入 {
-  四维: { STR?: number; AGI?: number; CON?: number; PER?: number };
-  阶位: string;
-  类型: string;
-  装备: unknown;
-  额外加成: Record<string, unknown>;
-}
-
-/**
- * 按用户规则 6-2 的公式计算衍生属性（唯一定义处, 面板的两条取值路径都走它）。
- * 这些数值**仍然严禁写入变量**: 用户规则把衍生属性的计算职责给了用户卡里的前端脚本,
- * 模块只是为了让面板数字与前端代算结果一致才复算一遍。
- *
- * - 「实际属性值」取 输入.四维 —— 调用方决定是「基础」还是「实际」
- * - 「修正值」=（实际属性值 − 5）× 位阶修正系数
- * - **阶位先经 `dice.ts:归一位阶` 归一**（`'1阶'` / `'第3阶'` / `'３阶'` → 一阶..五阶的 0..4）;
- *   归一后仍不可识别时,
- *   六项依赖系数的结果一律 `undefined`（面板印 `—`）, 只有 `负重上限` 照常算出
- * - `负重上限` 用的是 **STR 实际值**（不是 STR 修正值）
- * - `Σ装备防御`/`Σ装备闪避` 为七槽求和（AI 已按步骤二公式算好绝对值, 缺槽按 0 计）
- */
-function 算衍生(输入: 衍生输入): EnemyDerivedStats {
-  const 位阶 = 归一位阶(输入.阶位);
-  const 系数 = 位阶 === undefined ? undefined : 位阶修正系数[位阶];
-  const 基础 = (输入.四维 ?? { STR: 0, AGI: 0, CON: 0, PER: 0 }) as Record<string, number>;
-  const 额外 = (输入.额外加成 ?? {}) as Record<string, unknown>;
-  const 取额外 = (键: string): number => {
-    const v = 额外[键];
-    return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-  };
-  // 阶位不可识别 → undefined, 调用方印 `—`（绝不退回一阶系数）
-  const 修正 = (实际值: number): number | undefined => (系数 === undefined ? undefined : (实际值 - 5) * 系数);
-
-  const CON修正 = 修正(基础.CON ?? 0);
-  const AGI修正 = 修正(基础.AGI ?? 0);
-  const PER修正 = 修正(基础.PER ?? 0);
-  // 负重上限用的是 STR 实际值, 不是 STR 修正值; 它不依赖阶位, 故不可识别时仍算得出
-  const STR实际值 = 基础.STR ?? 0;
-  const 防闪 = 汇总装备防闪(输入.装备);
-
-  return {
-    最大HP: CON修正 === undefined ? undefined : (CON修正 + 5) * (HP系数[输入.类型 as EnemyKind] ?? 8) + 取额外('HP额外加成'),
-    最大MP: PER修正 === undefined ? undefined : PER修正 * 10 + 取额外('MP额外加成'),
-    最大耐力: CON修正 === undefined ? undefined : (CON修正 + 5) * 10 + 取额外('耐力额外加成'),
-    防御: CON修正 === undefined ? undefined : Math.floor((CON修正 + 5) * 0.2) + 防闪.防御 + 取额外('防御额外加成'),
-    闪避值: AGI修正 === undefined ? undefined : 10 + Math.floor(AGI修正 * 0.5) + 防闪.闪避 + 取额外('闪避额外加成'),
-    移动距离: AGI修正 === undefined ? undefined : 5 + AGI修正 + 取额外('移动距离额外加成'),
-    负重上限: STR实际值 * 5 + 取额外('负重额外加成'),
-  };
-}
-
-/** 从 AI 原始产物算衍生属性（面板回退路径之外, 现有测试仍直接用它） */
+/** 敌人试算只操作新映射的实体，和实战共用实际属性、七槽负重及位阶机动公式。 */
 export function computeDerivedStats(e: GeneratedEnemy): EnemyDerivedStats {
-  return 算衍生({ 四维: e.属性基础, 阶位: e.阶位, 类型: e.类型, 装备: e.装备, 额外加成: e.衍生额外加成 as Record<string, unknown> });
-}
-
-/**
- * 从回读到的实体算衍生属性（＝前端尚未代算时的回退路径）。
- *
- * ⚠️ 它读的是 `mapEnemyToVariables` 映射出的**实体形状**（`实体.属性.基础` / `实体.头部.阶位` /
- * `实体.衍生属性` 的 7 个额外加成键）—— 因此回退面板与那个映射函数是**隐式耦合**的:
- * 日后若改动了映射的字段名或结构, 回退面板会跟着悄悄变样, 而调用方不会收到任何编译期提示。
- * 改映射时请一并回看这里。
- */
-function 从实体算衍生(实体: 回读实体): EnemyDerivedStats {
-  return 算衍生({
-    四维: 实体?.属性?.基础 ?? {},
-    阶位: 实体?.头部?.阶位 ?? '',
-    类型: 实体?.类型 ?? '杂兵',
-    装备: 实体?.装备,
-    额外加成: 实体?.衍生属性 ?? {},
-  });
+  const tier = 敌人档位(e.阶位);
+  const entity = mapEnemyToVariables(e);
+  // 先归一全角、繁体等别名。未知阶位只返回不依赖阶位的负重上限。
+  if (tier !== undefined) _.set(entity, '头部.阶位', tier === 5 ? '超脱' : (tier + 1) + '阶');
+  applyAutoLevelAndDerivedStats({ 契约者: { 副本角色: { 目标: entity } } }, '契约者.副本角色.目标');
+  const d = entity.衍生属性 as Record<string, number>;
+  const known = tier === undefined ? undefined : d;
+  return {
+    最大HP: known?.HP_最大,
+    最大MP: known?.MP_最大,
+    最大耐力: known?.耐力_最大,
+    防御: known?.防御,
+    闪避值: known?.闪避值,
+    移动距离: known?.移动距离,
+    负重上限: d.负重_上限,
+  };
 }
 
 /**
@@ -457,7 +372,7 @@ function 拼职业行(职业: unknown): string {
   const d = 职业 && typeof 职业 === 'object' ? (职业 as Record<string, any>) : {};
   const 名称 = typeof d.名称 === 'string' && d.名称.trim().length > 0 ? d.名称 : '无';
   const 稀有度 = typeof d.稀有度 === 'string' && d.稀有度.trim().length > 0 && d.稀有度 !== '无' ? `（${d.稀有度}）` : '';
-  return `[职业|【职业名称】${名称}${稀有度} / 【职业特性】${拼清单(d.职业特性)} / 【职业技能】${拼清单(d.职业技能)}]`;
+  return `【职业名称】${名称}${稀有度} / 【职业特性】${拼清单(d.职业特性)} / 【职业技能】${拼清单(d.职业技能)}`;
 }
 
 // ================================================================
@@ -518,7 +433,7 @@ const 存档槽Schema = z
           ? z.union([z.record(z.string(), z.string()), z.string()]).prefault({})
           : typeof 值 === 'number'
             ? z.coerce.number().prefault(值)
-            : z.string().prefault(值),
+            : z.string().prefault(String(值)),
       ]),
     ),
   )
@@ -606,21 +521,88 @@ const 前端计算字段 = [
 
 /** 四维裸值的两个合法键集来源: 属性基础只允许这四个键 */
 const 裸四维键 = ['STR', 'AGI', 'CON', 'PER'] as const;
+export type StatKey = (typeof 裸四维键)[number];
 
-/** 裸值预算的类型系数（用户规则 §6-1）: 杂兵 0.6 / 精英 0.9 / BOSS 1.2 */
-const 裸值类型系数: Record<EnemyKind, number> = { 杂兵: 0.6, 精英: 0.9, BOSS: 1.2 };
+/** 05 等级成长裸值起点（1～100级新生成副本角色）：杂兵7 / 精英15 / BOSS 20 / 隐藏BOSS 20 */
+const 成长裸值起点: Record<string, number> = { 杂兵: 7, 精英: 15, BOSS: 20, 隐藏BOSS: 20 };
+
+/** 05 CR 裸值增幅合法档位（%） */
+const 合法CR裸值增幅 = [0, 10, 20, 25, 30] as const;
+
+const 构筑配对正则 = /(STR|AGI|CON|PER)\s*[_×xX／/＋+]\s*(STR|AGI|CON|PER)/i;
+
+/** 由等级推导规范阶位名（1~100 对应一阶~五阶；>100 对应超脱） */
+export function 等级对应阶位(等级: number): string {
+  if (!Number.isFinite(等级) || 等级 <= 0) return '一阶';
+  if (等级 > 100) return '超脱';
+  return ['一阶', '二阶', '三阶', '四阶', '五阶'][Math.min(4, Math.floor((等级 - 1) / 20))];
+}
+
+/** 从构筑文本解析前主后副属性配对（如 STR_CON / AGI×AGI） */
+export function 解析构筑配对(构筑: unknown): readonly [StatKey, StatKey] | null {
+  const m = String(构筑 ?? '').match(构筑配对正则);
+  if (!m) return null;
+  return [m[1].toUpperCase() as StatKey, m[2].toUpperCase() as StatKey];
+}
 
 /**
- * 裸基础属性写入前校验（生成阶段与批量写入阶段共用）。
- *
- * 用户规则 §6-1: 四维总和 = `30 + 等级 + 类型系数 × 13 × 阶位数²`, 四维必须是**裸值**。
- * 预算的 floor 与 ceil 两端都接受（原规则允许取整）; 超出即说明 AI 把装备/修正值
- * 提前加进了基础值 —— 这里**只拒绝、不猜测扣减**, 原对象保持不动。
- *
- * 阶位无法识别时（拼错/「无」/缺失）而预算本可计算 → 同样拒绝: 默默跳过预算
- * 等于把「AI 随意填数」放行。
+ * 05 等级成长裸值公式（1～100 级新生成副本角色）：
+ * n = Lv - 1，q = floor(n / 5)，起点：杂兵 7 / 精英 15 / BOSS 20 / 隐藏BOSS 20。
+ * 主 = 起点 + n - q + (主 === 副 ? 5 : 0)，副 = 5 + 2q，其余两项各 5 + q；
+ * 各项按 CR 裸值增幅 `floor(raw * (100 + 增幅) / 100)` 取整。
  */
-export function assertRawAttributes(敌: unknown): void {
+export function 计算成长裸值(
+  类型: string,
+  等级: number,
+  构筑: unknown,
+  增幅 = 0,
+): Record<StatKey, number> | null {
+  const start = 成长裸值起点[类型];
+  if (start === undefined) return null;
+  if (!Number.isInteger(等级) || 等级 < 1 || 等级 > 100) return null;
+  const pair = 解析构筑配对(构筑);
+  if (!pair) return null;
+  const [主, 副] = pair;
+  const n = 等级 - 1;
+  const q = Math.floor(n / 5);
+  const b = Number.isFinite(增幅) ? 增幅 : 0;
+  const out = {} as Record<StatKey, number>;
+  for (const k of 裸四维键) {
+    const raw = 主 === k ? start + n - q + (主 === 副 ? 5 : 0) : 副 === k ? 5 + 2 * q : 5 + q;
+    out[k] = Math.floor((raw * (100 + b)) / 100);
+  }
+  return out;
+}
+
+/**
+ * 05 世界敌意写入换算：当 `世界敌意.当前` 为有限数时，把当前裸四维记入 `[敌意基值 STR/AGI/CON/PER=...]`
+ * 并按 `clamp(w, 0, 100)` 对 `属性.基础` 一次性放大 `floor(base * (100 + w) / 100)`。
+ * 已有 `[敌意基值` 标记时不重复叠乘。
+ */
+export function 应用世界敌意到敌人变量(
+  变量: Record<string, any>,
+  世界敌意当前: unknown,
+): Record<string, any> {
+  if (世界敌意当前 === undefined || 世界敌意当前 === null || 世界敌意当前 === '') return 变量;
+  const num = Number(世界敌意当前);
+  if (!Number.isFinite(num)) return 变量;
+  const w = Math.min(100, Math.max(0, num));
+  const next = _.cloneDeep(变量);
+  const base = next?.属性?.基础;
+  if (!是普通对象(base)) return next;
+  const 构筑 = String(next.构筑 ?? '');
+  if (构筑.includes('[敌意基值')) return next;
+  const vals = 裸四维键.map(k => Number(base[k]));
+  if (!vals.every(Number.isFinite)) return next;
+  const tag = `[敌意基值 STR/AGI/CON/PER=${vals.join('/')}]`;
+  next.构筑 = 构筑 && 构筑 !== '无' ? `${构筑} ${tag}` : tag;
+  for (const k of 裸四维键) {
+    base[k] = Math.floor((Number(base[k]) * (100 + w)) / 100);
+  }
+  return next;
+}
+
+function 校验基础外框(敌: unknown): { 名称: string; 失败: (原因: string) => never; 基础: Record<string, any> } {
   if (!是普通对象(敌)) throw new Error('敌人基础数据必须是对象');
   const 名称 = typeof 敌.名称 === 'string' && 敌.名称 ? 敌.名称 : '未命名敌人';
   const 失败 = (原因: string): never => {
@@ -644,37 +626,72 @@ export function assertRawAttributes(敌: unknown): void {
   ) {
     失败('属性自定义加成必须为 0；装备、职业、天赋、血统加成只保留在各自来源字段');
   }
+  return { 名称, 失败, 基础 };
+}
 
+/**
+ * 裸基础属性写入前校验（生成阶段与批量写入阶段共用，对齐 05 等级成长公式）。
+ *
+ * - 禁止出现任何前端计算字段、非 4 维属性基础、非 0 属性自定义加成。
+ * - 对 1～100 级新生成副本角色：核对阶位合法性、构筑主副属性配对与 05 成长裸值公式
+ *   （指定 `增幅` 时按该档精确核对；未指定时核对是否精确命中合法 CR 增幅档位 0/10/20/25/30%）。
+ * - 超过 100 级的超脱角色不强制套用 1～100 级成长公式。
+ */
+export function assertRawAttributes(敌: unknown, 增幅?: number): void {
+  const { 失败, 基础 } = 校验基础外框(敌);
+  const obj = 敌 as Record<string, any>;
   const 值 = 裸四维键.map(键 => Number(基础[键]));
-  const 阶位 = 归一位阶(敌.阶位);
-  const 等级 = Number(敌.等级);
-  const 系数 = 裸值类型系数[敌.类型 as EnemyKind];
-  if (值.every(Number.isFinite) && Number.isFinite(等级) && 系数 !== undefined) {
+  const 等级 = Number(obj.等级);
+  const 起点 = 成长裸值起点[String(obj.类型 ?? '')];
+  if (值.every(Number.isFinite) && Number.isInteger(等级) && 等级 >= 1 && 等级 <= 100 && 起点 !== undefined) {
+    const 阶位 = 归一位阶(obj.阶位);
     if (阶位 === undefined || !Number.isInteger(阶位) || 阶位 < 0 || 阶位 > 4) {
-      失败('无法识别阶位，不能确认裸属性预算');
+      失败('无法识别阶位，不能确认裸属性公式');
     }
-    // 原规则允许 floor/ceil 取整; 绝不把猜出来的装备加成从基础值里扣掉
-    const 预算 = 30 + 等级 + 系数 * 13 * (阶位 + 1) ** 2;
-    const 总和 = 值.reduce((和, 值) => 和 + 值, 0);
-    if (总和 < Math.floor(预算) - 1e-8 || 总和 > Math.ceil(预算) + 1e-8) {
+    if (!解析构筑配对(obj.构筑)) {
+      失败('构筑缺少主副属性配对（如 STR_CON / AGI_AGI），无法按 05 成长公式核对裸值');
+    }
+    const 候选增幅 = 增幅 !== undefined ? [增幅] : [...合法CR裸值增幅];
+    const 匹配 = 候选增幅.some(b => {
+      const 期望 = 计算成长裸值(String(obj.类型), 等级, obj.构筑, b);
+      return 期望 !== null && 裸四维键.every(k => Number(基础[k]) === 期望[k]);
+    });
+    if (!匹配) {
+      const 基准期望 = 计算成长裸值(String(obj.类型), 等级, obj.构筑, 增幅 ?? 0);
       失败(
-        '四维总和 ' + 总和 + ' 超出原规则裸值预算 ' + Math.floor(预算) + '～' + Math.ceil(预算) +
-          '，不能把属性加成或修正值加进基础值',
+        '四维裸值 ' +
+          JSON.stringify({ STR: 值[0], AGI: 值[1], CON: 值[2], PER: 值[3] }) +
+          ' 与 05 等级成长公式期望 ' +
+          JSON.stringify(基准期望) +
+          ' 不符，不能把属性加成或修正值加进基础值',
       );
     }
   }
 }
 
 /**
- * 敌人生成结果预检: 每个敌人过裸值校验, 装备归一为完整七槽。
- * 返回新对象（不修改入参）, 供随后 `EnemyGenResultSchema.parse` 使用。
+ * 敌人生成结果预检（支持传入 `成长定级` 计划）：
+ * - 先检查禁写字段 / 属性自定义加成 / 属性基础键集合；
+ * - 若传入 `计划`：按系统锁定等级与阶位，并对 1～100 级角色按 05 成长裸值公式确定性锁算 `属性基础`；
+ * - 最后过 `assertRawAttributes` 与七槽装备归一，返回新对象（不修改入参）。
  */
-export function prepareEnemyResponse(值: unknown): unknown {
+export function prepareEnemyResponse(值: unknown, 计划?: 敌人成长锚定): unknown {
   if (!是普通对象(值) || !Array.isArray(值.敌人)) throw new Error('敌人生成结果缺少“敌人”数组');
   const 敌人们 = 值.敌人.map((敌: unknown) => {
-    if (!是普通对象(敌)) throw new Error('敌人条目必须是对象');
-    assertRawAttributes(敌);
-    return { ...敌, 装备: normalizeEnemyEquipment(敌.装备, typeof 敌.名称 === 'string' ? 敌.名称 : undefined) };
+    const { 失败 } = 校验基础外框(敌);
+    const copy: Record<string, any> = { ...(敌 as Record<string, any>) };
+    if (计划 && (copy.类型 === '杂兵' || copy.类型 === '精英' || copy.类型 === 'BOSS')) {
+      const lockedLv = 计划[copy.类型 as EnemyKind];
+      copy.等级 = lockedLv;
+      copy.阶位 = 等级对应阶位(lockedLv);
+      if (lockedLv >= 1 && lockedLv <= 100) {
+        const calc = 计算成长裸值(copy.类型, lockedLv, copy.构筑, 计划.增幅);
+        if (!calc) 失败('构筑缺少主副属性配对（如 STR_CON / AGI_AGI），无法按 05 成长公式锁定裸值');
+        copy.属性基础 = calc;
+      }
+    }
+    assertRawAttributes(copy, 计划?.增幅);
+    return { ...copy, 装备: normalizeEnemyEquipment(copy.装备, typeof copy.名称 === 'string' ? copy.名称 : undefined) };
   });
   return { ...值, 敌人: 敌人们 };
 }
@@ -736,35 +753,33 @@ export function applyEmptySlotRepair(快照: unknown, 修改: readonly EmptySlot
   return 下一份;
 }
 
-/**
- * 拼 `<enemy>…</enemy>` 面板（严格对齐用户规则第七步的格式）。
- *
- * 数值的取值是**整模式二选一**（模式由 `前端已代算` 判定, 全有或全无）:
- * - **已代算** → 整个面板取回读实体里前端脚本算出的值（`属性.实际` /
- *   `衍生属性.HP_最大 / HP_当前 / 防御 / 闪避值`）;
- * - **未代算** → 整个面板退回 `从实体算衍生` 自算（＝改动前的行为）。
- *
- * 已代算模式下, 数值只认真实有限数: 合法的 `0` 与**负数**（重装/极重的装备闪避是负系数,
- * 规则步骤二明说可写负数）照原样打印; `undefined` / `NaN` / 非数字一律印 `—`, **绝不退回自算值**
- * —— 印 `—` 说明前端真出了问题, 需要被看见, 而不是用一个来自另一种口径的数悄悄盖过去
- * （那正是本轮要消灭的「生命取实体、防御取自算」混血 bug）。
- *
- * 回退模式下, 若**阶位不可识别**（`'无'` / `'六阶'` 之类拼错 / 字段缺失）, 自算的
- * `最大HP / 防御 / 闪避值` 等六项是 `undefined` → 印 `—`（`[生命|` 印 `—/—`、
- * `[防御|` 印 `【防御】— | 【闪避】—`）。**这是刻意的**: 阶位不可识别却静默按一阶系数
- * 算, 比不显示更坏。但 `[属性|` 行照常输出 —— 等级/阶位/四维是实打实的值,
- * 阶位**就显示那个可疑的原值**, 让人看得见问题出在哪。
- *
- * @param 名称 角色名 —— 实体本身不存名字, 名字是 `契约者.副本角色` 下的 key
- * @param 实体 写入变量后回读到的实体对象
- * @param 威胁 AI 给的威胁评估（面板专用字段, 按规则不进变量）
- */
-export function assembleEnemyPanelFromEntity(名称: string, 实体: 回读实体, 威胁?: string): string {
-  const 已代算 = 前端已代算(实体);
-  const 衍生 = 从实体算衍生(实体);
+/** 超时只在隔离副本上代算，保留原角色的装备、职业、额外加成和实际场次。 */
+function 试算面板实体(实体: 回读实体, c: any) {
+  if (敌人档位(实体?.头部?.阶位) === undefined || !实体?.类型 ||
+      !裸四维键.every(k => Number.isFinite(实体.属性?.基础?.[k]))) return;
+  const 锁 = 解析本场(c?.当前副本任务?.主线任务?.说明);
+  if (!锁 && !c?.赛季信息?.当前副本周期) return;
+  const 副本 = _.cloneDeep(实体);
+  const 契约者 = { 赛季信息: c.赛季信息, 当前时间: c.当前时间, 当前副本任务: c.当前副本任务, 副本角色: { 目标: 副本 } };
+  applyAutoLevelAndDerivedStats({ 契约者 }, '契约者.副本角色.目标');
+  return 副本;
+}
+
+/** RX[28] 的中括号和竖线是结构分隔符，正文中的同形字符改用全角。 */
+function 卡片文本(value: unknown) {
+  return String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replaceAll('[', '［').replaceAll(']', '］')
+    .replaceAll('|', '｜').replace(/<(?=\/?enemy>)/gi, '＜');
+}
+
+export function assembleEnemyPanelFromEntity(名称: string, 原实体: 回读实体, 威胁?: string, contractor?: any): string {
+  const 结果 = 前端已代算(原实体) ? 原实体 : 试算面板实体(原实体, contractor);
+  const 实体 = 结果 ?? 原实体;
   const 头部 = 实体?.头部;
-  const 属性 = 实体?.属性;
-  const 衍生属性 = 实体?.衍生属性;
+  const 属性 = 结果?.属性?.实际;
+  const d = 结果?.衍生属性;
+  const 资源 = (名: string) => `${印数(d?.[名 + '_当前'])}/${印数(d?.[名 + '_最大'])}`;
+  const 生命 = 结果 ? 资源('HP') : '待刷新';
+  const mp = 结果 ? 资源('MP') : '待刷新';
   const 类型 = 实体?.类型 ?? '杂兵';
   const 阶位 = 头部?.阶位 ?? '';
   const 等级 = 取数(头部?.等级, 0);
@@ -772,28 +787,18 @@ export function assembleEnemyPanelFromEntity(名称: string, 实体: 回读实�
   const L: string[] = [];
 
   L.push('<enemy>');
-  L.push(`[名称|${名称}]`);
-  L.push(`[类型|${类型}]`);
-  L.push(`[外观|${实体?.外貌 ?? '无'}]`);
-  // 前端首次 insert 时会把当前值 = 最大值, 故正常路径下 HP_当前 必然在;
-  // 但「战斗后再次生成面板」时两者不等, 必须老实读 HP_当前 —— 缺了就印 `—`,
-  // **绝不能拿 HP_最大 顶上**（那会把一个受伤的敌人印成满血, 正是本轮要消灭的"圆上"）
-  const 生命 = 已代算
-    ? `${印数(衍生属性?.HP_当前)}/${印数(衍生属性?.HP_最大)}`
-    : `${印自算(衍生.最大HP)}/${印自算(衍生.最大HP)}`;
-  L.push(`[生命|${生命}]`);
-  L.push(`[威胁|${威胁文本}]`);
-  // 已代算 → 四维取「实际」（含装备/职业/剧情的加成汇总）; 未代算 → 取「基础」。
-  // 逐维取数, 不整对象 `??` —— prefault 会把缺失的「实际」补成 {STR:0,...} 这种"看着存在其实是空的"值
-  const 四维源 = 已代算 ? 属性?.实际 : 属性?.基础;
-  const 维 = (键: string): string => (已代算 ? 印数(四维源?.[键]) : String(取数(四维源?.[键], 0)));
-  L.push(`[属性|【等级】Lv.${等级} | 【阶位】${阶位} | STR:${维('STR')} | AGI:${维('AGI')} | CON:${维('CON')} | PER:${维('PER')}]`);
-  L.push(`[防御|${已代算 ? `【防御】${印数(衍生属性?.防御)} | 【闪避】${印数(衍生属性?.闪避值)}` : `【防御】${印自算(衍生.防御)} | 【闪避】${印自算(衍生.闪避值)}`}]`);
-  L.push(`[底牌|【称号】${名称及效果(头部?.称号?.当前称号)} / 【天赋】${名称及效果(头部?.天赋)} / 【血统】${名称及效果(头部?.血统)}]`);
-  // 职业行仅 BOSS 输出（杂兵 / 精英不填职业, 省略整行）
-  if (类型 === 'BOSS') L.push(拼职业行(实体?.职业));
-  L.push(`[装备|${拼装备行(实体?.装备)}]`);
-  L.push(`[技能|${拼技能行(实体?.通用技能)}]`);
+  L.push(`[名称|${卡片文本(名称)}]`);
+  L.push(`[类型|${卡片文本(类型)}]`);
+  L.push(`[外观|${卡片文本(实体?.外貌 ?? '无')}]`);
+  L.push(`[生命|${生命} | MP: ${mp}]`);
+  L.push(`[威胁|${卡片文本(威胁文本)}]`);
+  L.push(`[属性|【等级】Lv.${等级} | 【阶位】${卡片文本(阶位) || '待刷新'} | STR: ${印数(属性?.STR)} | AGI: ${印数(属性?.AGI)} | CON: ${印数(属性?.CON)} | PER: ${印数(属性?.PER)}]`);
+  L.push(`[衍生属性|【HP】${生命} | 【MP】${mp} | 【耐力】${资源('耐力')} | 【防御】${印数(d?.防御)} | 【减伤率】${印数(d?.减伤率)}% | 【闪避】${印数(d?.闪避值)} | 【移动】${印数(d?.移动距离)} | 【负重】${印数(d?.负重_当前)}/${印数(d?.负重_上限)} | 【暴击率】${印数(d?.暴击率)}% | 【暴击倍率】${印数(d?.暴击倍率)} | 【行动次数】${印数(d?.行动次数)} | 【韧性】${印数(d?.韧性)}]`);
+  L.push(`[防御|【防御】${印数(d?.防御)} | 【闪避】${印数(d?.闪避值)}]`);
+  L.push(`[底牌|【称号】${卡片文本(名称及效果(头部?.称号?.当前称号))} / 【天赋】${卡片文本(名称及效果(头部?.天赋))} / 【血统】${卡片文本(名称及效果(头部?.血统))}]`);
+  if (类型.includes('BOSS')) L.push(`[职业|${卡片文本(拼职业行(实体?.职业))}]`);
+  L.push(`[装备|${卡片文本(拼装备行(实体?.装备))}]`);
+  L.push(`[技能|${卡片文本(拼技能行(实体?.通用技能))}]`);
   L.push('</enemy>');
 
   return L.join('\n');

@@ -11,6 +11,11 @@
       </button>
     </div>
 
+    <div class="cycle-bar">
+      <span>本周期工匠 PEXP：{{ store.cyclePexp }} / {{ PEXP_CAP }}</span>
+      <button class="crf-mini" :disabled="store.crafting || store.remodeling" @click="新周期">开启新周期</button>
+      <small v-if="store.pexpWarning">{{ store.pexpWarning }}</small>
+    </div>
     <div class="crf-tabs">
       <button v-for="t in TABS" :key="t.key" class="crf-tab" :class="{ active: tab === t.key }" @click="tab = t.key">{{ t.label }}</button>
     </div>
@@ -53,7 +58,7 @@
             <label v-if="定制.子类 !== '饰品'">数值参照
               <select v-model="定制.数值参照">
                 <option value="">留空——由 AI 选</option>
-                <option v-for="o in 模板选项(定制.子类)" :key="o" :value="o">{{ o }}</option>
+                <option v-for="o in 模板选项(定制.子类, true)" :key="o" :value="o">{{ o }}</option>
               </select>
             </label>
             <div v-else class="crf-tip">饰品不走数值参照：只加主/副属性加成，数值由阶位与品质决定</div>
@@ -61,6 +66,7 @@
           <div v-else class="crf-tip">道具没有额外字段：类型与固定值由 AI 按设计要求产出，生成后在确认框里展示</div>
           <label>品质
             <select v-model="定制.品质">
+              <option value="蓝色">蓝色</option>
               <option value="金色">金色</option>
               <option value="紫色">紫色</option>
             </select>
@@ -166,31 +172,57 @@
     </div>
 
     <!-- ============ 制作 ============ -->
-    <div v-if="tab === 'craft'" class="crf-body">
-      <div v-if="!form.配方" class="crf-empty">先去「配方」页选一个配方</div>
+    <div v-if="tab === 'craft' || tab === 'ammo'" class="crf-body">
+      <div v-if="tab === 'ammo'" class="crf-form">
+        <div class="cc-head"><b>特种弹药自由铭刻</b><span class="cc-tag">工程 · {{ 设施标签 }}</span></div>
+        <label>弹药名称<input v-model="ammo.名称" placeholder="自拟名称" /></label>
+        <label>阶位<select v-model.number="ammo.阶位">
+          <option v-for="t in 5" :key="t" :value="t">{{ t }}阶</option>
+        </select></label>
+        <label>品质<select v-model="ammo.品质">
+          <option v-for="q in QUALS" :key="q" :value="q">{{ q }}</option>
+        </select></label>
+        <div class="crf-tip">{{ 门槛(ammo.品质) }}。蓝色及以上须先学习同名、同阶、同品质的工程弹药图纸。</div>
+        <label>口径 / 弹型<input v-model="ammo.口径弹型" placeholder="如 9 mm 标记弹" /></label>
+        <label>适配枪械<input v-model="ammo.适配枪械" placeholder="填写适配型号" /></label>
+        <label class="crf-col">效果描述
+          <textarea v-model="ammo.效果描述" rows="3" placeholder="如 命中+5%，目标显形 1 回合"></textarea>
+        </label>
+        <label>触发条件<input v-model="ammo.触发条件" placeholder="如 命中隐形目标时" /></label>
+        <label>消耗<input v-model="ammo.消耗" placeholder="如 每次发射消耗 1 发" /></label>
+        <label>限制条款<input v-model="ammo.限制" placeholder="如 每回合限 1 次" /></label>
+        <label>核心材料 ×1<select v-model="ammo.核心材料">
+          <option value="">请选择材料</option>
+          <option v-for="n in 可铭刻材料" :key="n" :value="n">{{ n }} ×{{ store.bag[n]?.数量 }}</option>
+        </select></label>
+        <div class="crf-tip">科技枪械 100% 继承暴击与穿甲，发射即扣，落空照扣。数值按触发类上限钳制。</div>
+        <div v-if="铭刻检查" class="crf-tip warn">{{ 铭刻检查 }}</div>
+      </div>
+      <div v-else-if="!form.配方" class="crf-empty">先去「配方」页选一个配方</div>
       <template v-else>
         <div class="crf-card">
           <div class="cc-head"><span class="cc-name">{{ form.配方.名称 }}</span><span class="cc-tag">{{ 设施标签 }}</span></div>
           <div class="cc-line">成品类型：{{ form.配方.成品类型 }}{{ form.配方.装备子类 ? ' · ' + form.配方.装备子类 : '' }}</div>
           <div v-if="form.配方.成品类型 === '装备' && form.配方.装备基础" class="cc-line">种类：{{ form.配方.装备基础 }}（自由文本名，数值见下）</div>
           <div v-if="数值来源文本" class="cc-line crf-owned">{{ 数值来源文本 }}</div>
-          <div v-if="form.配方.来源 === '图纸'" class="cc-line crf-owned">图纸状态：已掌握</div>
+          <div class="cc-line">{{ form.配方.品质 }} · {{ 门槛(form.配方.品质) }}</div>
+          <div v-if="需要图纸(form.配方.品质)" class="cc-line crf-owned">{{ 缺图纸 ? '缺图纸，基础修正 -5，成品强制降一档' : '图纸已掌握' }}</div>
         </div>
 
         <div class="crf-form">
-          <label v-if="form.配方.来源 === '模板'">阶位
+          <label v-if="!需要图纸(form.配方.品质) && form.配方.来源 !== '图纸'">阶位
             <select v-model.number="form.阶位">
               <option v-for="t in 5" :key="t" :value="t">{{ t }}阶</option>
             </select>
           </label>
           <label v-if="form.配方.装备子类 === '武器' && !form.配方.参照模板">武器类型
             <select v-model="form.子类型">
-              <option v-for="w in weaponTypes" :key="w" :value="w">{{ w }}</option>
+              <option v-for="w in weaponTemplates" :key="w" :value="w">{{ w }}</option>
             </select>
           </label>
           <label v-if="form.配方.装备子类 === '防具' && !form.配方.参照模板">防具类型
             <select v-model="form.子类型">
-              <option v-for="s in armorTypes" :key="s" :value="s">{{ s }}</option>
+              <option v-for="s in armorTemplates" :key="s" :value="s">{{ s }}</option>
             </select>
           </label>
           <label v-if="form.配方.成品类型 === '装备'">副属性
@@ -235,13 +267,21 @@
               <option v-for="t in 5" :key="t" :value="t">{{ t }}阶</option>
             </select>
           </div>
-          <label class="crf-check"><input v-model="form.越阶材料" type="checkbox" /> 越阶高级材料代替（DC-2）</label>
-          <label class="crf-check"><input v-model="form.劣质材料" type="checkbox" /> 劣质材料替代（DC+3）</label>
+          <label class="crf-check"><input v-model="form.越阶材料" type="checkbox" /> 越阶高材（基础修正 +2）</label>
+          <label class="crf-check"><input v-model="form.劣质材料" type="checkbox" /> 劣质材料（基础修正 -3）</label>
         </div>
 
-        <div class="crf-dc">DC 预览：{{ dcPreview }}（D20+基础属性+技能Lv ≥ DC）</div>
-        <div class="crf-dc" :class="难度提示.类">{{ 难度提示.文 }}</div>
-        <button class="crf-go" :disabled="核心需求.length > 0 && !form.核心材料.length" @click="go">开工</button>
+      </template>
+      <template v-if="tab === 'ammo' || form.配方">
+        <div v-if="检定" class="crf-dc">
+          DC {{ 检定.DC.最终 }} · 表格 {{ 检定.DC.基础 }} − 基础修正 × {{ 检定.系数 }}
+          <div v-for="m in 检定.DC.修正" :key="m.项">{{ m.项 }} {{ m.值 > 0 ? '+' : '' }}{{ m.值 }}</div>
+          <div>成绩 = m × (10 + 裸属性 {{ 检定.属性 }} + 技能 {{ 检定.技能 }}) × {{ 检定.系数 }}</div>
+          <div>m = (d20 − 1) / 19 + 0.5 · 自然 1 炸炉，20 杰作</div>
+          <b :class="检定.需骰 === 20 ? 'bad' : 'ok'">检定成功率 {{ 检定.成功率 }}%（{{ 检定.需骰 === 20 ? '仅自然 20' : 'd20 ≥ ' + 检定.需骰 }}）</b>
+        </div>
+        <button v-if="tab === 'ammo'" class="crf-go" :disabled="store.crafting" @click="store.craftAmmo(ammo)">铭刻特种弹药</button>
+        <button v-else class="crf-go" :disabled="store.crafting || (核心需求.length > 0 && !form.核心材料.length)" @click="go">开工</button>
 
         <div v-if="store.lastOutcome" class="crf-result" :class="'r-' + store.lastOutcome.结果">
           <div class="cr-title">制作{{ store.lastOutcome.结果 }}</div>
@@ -312,7 +352,7 @@
           </button>
         </div>
 
-        <div v-if="remodelForm.操作 !== '追加效果'" class="cc-line">
+        <div v-if="!升品 && remodelForm.操作 !== '追加效果'" class="cc-line">
           效果
           <select v-model="remodelForm.效果">
             <option value="">请选择</option>
@@ -343,12 +383,29 @@
           </div>
         </template>
 
+        <template v-if="升品">
+          <div v-if="!目标品质 || !底胚类别" class="crf-tip bad">请选择白、绿、蓝、金普通武器、防具、饰品或科技整机。</div>
+          <template v-else>
+            <div class="cc-line">{{ currentTarget?.item.品质 }} → {{ 目标品质 }} · {{ 升品行业 }} · {{ 门槛(目标品质) }}</div>
+            <label v-if="底胚类别 === '武器' || 底胚类别 === '防具'">原装备模板
+              <select v-model="remodelForm.参照模板" :disabled="!!自动模板">
+                <option value="">请选择原模板</option>
+                <option v-for="t in 模板选项(底胚类别)" :key="t" :value="t">{{ t }}</option>
+              </select>
+            </label>
+            <div v-if="需要图纸(目标品质)" class="cc-line" :class="{ bad: !升品图纸 }">
+              目标图纸 · {{ 升品图纸?.名称 ?? '请先学习同阶、目标品质和对应模板或型号的图纸' }}
+            </div>
+            <div class="crf-tip">成功保留强化与效果。失败保留底胚，核心减半并向上取整。自然 1 全损投入并受阶位 × 10 真伤。</div>
+          </template>
+        </template>
+        <label v-else-if="remodelForm.操作 !== '文字改写'">行业
+          <select v-model="remodelForm.行业">
+            <option v-for="i in 行业列表" :key="i" :value="i">{{ i }}</option>
+          </select>
+        </label>
         <template v-if="remodelForm.操作 === '追加效果'">
           <div class="cc-line">
-            行业
-            <select v-model="remodelForm.行业">
-              <option v-for="i in 行业列表" :key="i" :value="i">{{ i }}</option>
-            </select>
             模式
             <select v-model="remodelForm.模式">
               <option value="参考">参考创作</option>
@@ -359,7 +416,10 @@
         </template>
 
         <template v-if="remodelForm.操作 !== '文字改写'">
-          <div class="cc-line crf-hint">
+          <div v-if="升品 && 目标品质" class="cc-line crf-hint">
+            请选择至少 1 件同阶或更高阶的{{ 目标品质 }}核心材料。{{ currentMaterials.length ? '' : '暂无可用材料，请检查材料档案。' }}
+          </div>
+          <div v-else-if="!升品" class="cc-line crf-hint">
             本次消耗 {{ 消耗数 }} 个同品质素材；留空自动凑齐，或按下方填写指定数量。
           </div>
           <div v-for="m in currentMaterials" :key="m.物品名" class="cc-line">
@@ -388,10 +448,13 @@
         </div>
         <div class="cc-line">
           材料：{{ 预览材料文本 }} ｜ 属性点：{{ store.remodelPreview.points }} ｜ DC：{{ store.remodelPreview.dc ?? '—' }}
-          ｜ 检定值上限：{{ (store.remodelPreview.base ?? 0) + (store.remodelPreview.skill ?? 0) + 20 }}
+          <div v-if="store.remodelPreview.dc">
+            成绩 = m × (10 + {{ store.remodelPreview.base }} + {{ store.remodelPreview.skill }}) × {{ store.remodelPreview.coefficient }}
+            · 检定成功率 {{ store.remodelPreview.chance }}%
+          </div>
         </div>
         <div v-if="store.remodelPreview.split" class="cc-line crf-hint">
-          背包内有多件同类物品：提交会分离出一件「·改造」副本，原有数量不变。
+          改变面板时仅分离一件，剩余物品仍按原样堆叠。
         </div>
         <button class="crf-go" :disabled="store.remodeling" @click="onRemodelCommit">确认提交</button>
         <button class="crf-mini" @click="store.remodelClear">取消</button>
@@ -399,9 +462,12 @@
 
       <div v-if="store.remodelOutcome" class="crf-card">
         <div class="cc-line">
-          {{ store.remodelOutcome.type }} · {{ store.remodelOutcome.success ? '成功' : '失败' }}（d20 =
-          {{ store.remodelOutcome.roll ?? '—' }}，检定 {{ store.remodelOutcome.score ?? '—' }} / DC
+          {{ store.remodelOutcome.type }} · {{ store.remodelOutcome.result ?? '完成' }}（d20 =
+          {{ store.remodelOutcome.roll ?? '—' }}，检定 {{ store.remodelOutcome.score?.toFixed(2) ?? '—' }} / DC
           {{ store.remodelOutcome.dc ?? '—' }}）
+          <div v-if="store.remodelOutcome.damage">炸炉真伤 −{{ store.remodelOutcome.damage }} HP</div>
+          <div v-if="store.remodelOutcome.pexp">工匠 PEXP +{{ store.remodelOutcome.pexp }}</div>
+          <div v-if="store.remodelOutcome.type === '同阶升品'">{{ store.remodelOutcome.success ? previewText(store.remodelOutcome.after) : '底胚已保留' }}</div>
         </div>
       </div>
     </div>
@@ -417,12 +483,15 @@
 import { computed, onMounted, reactive, ref, watch, watchEffect } from 'vue';
 import { 归一位阶 } from '../dice';
 import type { DesignTarget } from './blueprintAI';
-import { computeDC, 难度分档 } from './craft';
-import { armorStats, attrBonus, weaponStats, WEAPON_TABLE, type ArmorSpectrum, type Attr, type Quality } from './equipTables';
+import { 预览检定 } from './craft';
+import { PEXP_CAP } from './pexp';
+import { AmmoSchema, prepareAmmo, type AmmoDesign } from './ammo';
+import { inferTemplate, matchesUpgradeRecipe, upgradeKind, upgradeQuality, upgradeIndustry } from './upgrade';
+import { armorStats, attrBonus, weaponStats, WEAPON_TABLE, actualWeight, weaponTemplates, armorTemplates, Q_ORDER, type ArmorSpectrum, type Attr, type Quality } from './equipTables';
 import OrderView from './order/OrderView.vue';
 import { useOrderStore } from './order/store';
 import {
-  INDUSTRY_ATTR, 材料类别, 行业列表, isBlueprintName,
+  技能要求表, 需要图纸, 材料类别, 行业列表, isBlueprintName,
   type MaterialCategory, type 配方, type 行业,
 } from './recipes';
 import { makerFor, useCraftingStore } from './store';
@@ -438,6 +507,7 @@ const store = useCraftingStore();
 const TABS = [
   { key: 'recipes', label: '配方' },
   { key: 'craft', label: '制作' },
+  { key: 'ammo', label: '弹药铭刻' },
   { key: 'materials', label: '材料' },
   { key: 'remodel', label: '改造' },
   { key: 'order', label: '订单' },
@@ -447,6 +517,8 @@ const tab = ref<(typeof TABS)[number]['key']>('recipes');
 // 订单页签：每次切入都从服务器刷新一遍（大厅/我的/待领取都是服务器账本，本地不缓存）
 const orderStore = useOrderStore();
 watch(tab, t => {
+  store.lastOutcome = null;
+  store.syncFromMvu();
   if (t === 'order') orderStore.refresh();
   if (t === 'remodel') {
     store.refreshAbilities();
@@ -461,6 +533,7 @@ const REMODEL_OPS = REMODEL_OPERATIONS;
 const remodelForm = reactive({
   目标: '',
   操作: '强化' as RemodelOperation,
+  参照模板: '',
   效果: '',
   文字字段: '',
   文字: '',
@@ -473,6 +546,16 @@ const remodelForm = reactive({
 /** 目标物品清单（背包/已装备里可改造的装备与道具） */
 const remodelTargetsList = computed(() => remodelTargets(store.playerSnapshot));
 const currentTarget = computed(() => remodelTargetsList.value.find(t => t.key === remodelForm.目标));
+const 升品 = computed(() => remodelForm.操作 === '同阶升品');
+const 底胚类别 = computed(() => currentTarget.value && upgradeKind(currentTarget.value.item));
+const 自动模板 = computed(() => currentTarget.value ? inferTemplate(currentTarget.value.item) : '');
+const 目标品质 = computed(() => upgradeQuality(currentTarget.value?.item.品质));
+const 升品行业 = computed(() => 底胚类别.value ? upgradeIndustry(底胚类别.value, remodelForm.参照模板) : '');
+const 升品图纸 = computed(() => {
+  const target = currentTarget.value;
+  return target && Object.values(store.配方库).find(r => matchesUpgradeRecipe(target.item, remodelForm.参照模板, r));
+});
+watch(remodelForm, () => store.remodelClear(), { deep: true, flush: 'sync' });
 const currentEffects = computed(() => (currentTarget.value ? remodelEffects(currentTarget.value.item) : []));
 const currentEffectValue = computed(() => currentEffects.value.find(e => e.name === remodelForm.效果)?.value);
 const currentNumbers = computed(() =>
@@ -486,7 +569,11 @@ const currentTextFields = computed(() =>
 const currentMaterials = computed(() => {
   const target = currentTarget.value;
   if (!target || remodelForm.操作 === '文字改写') return [];
-  return remodelMaterials(store.playerSnapshot, store.codex, String(target.item.品质 ?? ''), target.path);
+  const q = 升品.value ? 目标品质.value : target.item.品质;
+  if (!q) return [];
+  const tier = (归一位阶(target.item.阶位) ?? 0) + 1;
+  return remodelMaterials(store.playerSnapshot, store.codex, q, target.path)
+    .filter(m => store.coreDetails(m, store.bag).阶位 >= tier);
 });
 const 消耗数 = computed(() => (remodelForm.操作 === '强化' ? REMODEL_COST.强化 : REMODEL_COST.追加效果));
 const remodelBudgetInfo = computed(() => remodelBudget(store.playerSnapshot));
@@ -498,6 +585,7 @@ const 预览材料文本 = computed(
 watch(
   () => [remodelForm.目标, remodelForm.操作] as const,
   () => {
+    remodelForm.参照模板 = 自动模板.value;
     remodelForm.效果 = '';
     remodelForm.文字字段 = '';
     remodelForm.数值 = [];
@@ -506,6 +594,13 @@ watch(
 );
 
 function previewText(value: unknown): string {
+  if (升品.value && value && typeof value === 'object') {
+    const v = value as Record<string, any>;
+    return [v.品质, v.穿戴门槛, '强化 +' + (v.强化等级 ?? 0), '主/副 +' + v.主属性加成 + '/+' + v.副属性加成,
+      v.类型 === '防具' || v.装备防御 ? '防/闪 ' + v.装备防御 + '/' + v.装备闪避 : '',
+      v.伤害骰 && v.伤害骰 !== '无' ? v.伤害骰 + ' × ' + v.倍率 : '',
+      upgradeKind(v) === '科技单元' ? v.描述 : ''].filter(Boolean).join(' · ');
+  }
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 }
 
@@ -520,6 +615,7 @@ async function onRemodelPreview() {
   await store.remodelPrepare({
     目标: remodelForm.目标,
     操作: remodelForm.操作,
+    参照模板: remodelForm.参照模板,
     效果: remodelForm.效果 || undefined,
     文字字段: remodelForm.文字字段 || undefined,
     文字: remodelForm.文字,
@@ -536,9 +632,9 @@ async function onRemodelCommit() {
 
 const ATTRS: Attr[] = ['STR', 'AGI', 'CON', 'PER'];
 const CATS = [...材料类别.filter(c => c !== '任意'), '未分类'];
-const QUALS = ['白色', '蓝色', '金色', '紫色'] as const;
+const QUALS = Q_ORDER;
 const weaponTypes = Object.keys(WEAPON_TABLE);
-const armorTypes: ArmorSpectrum[] = ['极轻', '轻装', '中装', '重装', '极重'];
+const armorTypes: ArmorSpectrum[] = [...armorTemplates, '极轻', '轻装', '中装', '重装', '极重'];
 
 const form = reactive({
   配方: null as 配方 | null,
@@ -552,7 +648,11 @@ const form = reactive({
   劣质材料: false,
 });
 
-const 设施标签 = computed(() => store.facilityInfo().标签);
+const 设施标签 = computed(() => {
+  if (!store.playerSnapshot.头部) return '';
+  const f = store.facilityInfo();
+  return f.标签 + (f.仅白色 ? ' · 仅白装与基础耗材' : '');
+});
 /** 配方的核心材料需求（图纸可多核心：类别 + 数量）——不摊给玩家看，多选就无从下手 */
 const 核心需求 = computed(() => form.配方?.材料.filter(m => m.核心) ?? []);
 const 核心需求文本 = computed(() => 核心需求.value.map(m => `${m.类别}×${m.数量}`).join(' + ') || '任意');
@@ -578,47 +678,38 @@ const 核心自检 = computed(() => {
   }
   return { 未覆盖: 待配.map(r => `${r.类别}×${r.数量}`), 多余 };
 });
-const dcPreview = computed(() => {
-  if (!form.配方) return '-';
-  const 修正 = [
-    ...(form.越阶材料 ? [{ 项: '越阶高级材料代替', 值: -2 }] : []),
-    ...(form.劣质材料 ? [{ 项: '劣质材料替代', 值: 3 }] : []),
-    ...(store.facilityInfo().修正 !== 0 ? [{ 项: 设施标签.value, 值: store.facilityInfo().修正 }] : []),
-  ];
-  return computeDC(form.配方.品质, form.阶位, 修正).最终;
+function 门槛(q: Quality) {
+  const skill = 技能要求表[q];
+  return `${需要图纸(q) ? '对应生活职业 · ' : ''}${skill.分类} Lv.${skill.等级}${q === '金色' ? ' · 金色以上核心' : q === '紫色' ? ' · 紫色核心' : ''}`;
+}
+const ammo = reactive<AmmoDesign>({
+  名称: '', 阶位: 1, 品质: '白色', 口径弹型: '', 适配枪械: '', 效果描述: '',
+  触发条件: '', 消耗: '', 限制: '', 核心材料: '',
 });
-
-// ---------------- v2 收尾：开工前把难度如实摊给玩家（避免「花了 UP 买图纸才发现做不出来」）----------------
-
-/** 玩家本次能掷出的检定值上限 = D20 满值 20 + 行业对应最高基础属性 + 技能等级。
- *  与 executeCraft 的检定值同式（属性修正值不参与检定），只是 d20 取满值；
- *  makerFor 与 facilityInfo 同形：直接读 MVU 的非响应式取用，故放在 computed 里。 */
-const 检定值上限 = computed(() => {
-  const r = form.配方;
-  if (!r) return 0;
-  const m = makerFor(r.行业);
-  if (!m) return 0;
-  return 20 + Math.max(...INDUSTRY_ATTR[r.行业].map(a => m.基础属性[a])) + (m.技能?.等级 ?? 0);
+const 可铭刻材料 = computed(() => store.ammoMaterials());
+const 铭刻检查 = computed(() => {
+  if (!AmmoSchema.safeParse(ammo).success) return '';
+  try {
+    return prepareAmmo(ammo).clamped.join('；');
+  } catch (e: any) {
+    return e.message;
+  }
 });
-
-/** 难度分档（如实，不粉饰）：口径与 judgeRoll 的对齐关系全部收在 craft.ts 的 难度分档 里（纯函数，可单测），
- *  视图只负责取数、拼文案与配色。`需骰` = 成功所需的最小 d20 = DC − 上限 + 20。 */
-const 难度提示 = computed(() => {
-  const dc = Number(dcPreview.value);
-  const 上限 = 检定值上限.value;
-  if (!Number.isFinite(dc)) return { 类: '', 文: '' };
-  const { 档, 需骰 } = 难度分档(上限, dc);
-  const 前缀 = `检定值上限 ${上限} vs DC ${dc} —— `;
-  if (档 === '必成') return { 类: 'ok', 文: `${前缀}除自然 1 外必成` };
-  if (档 === '靠骰运') return { 类: 'warn', 文: `${前缀}需 d20 ≥ ${需骰}` };
-  return { 类: 'bad', 文: `${前缀}掷满 d20 也不够，仅自然 20 可成（杰作）` };
+const 缺图纸 = computed(() => !!form.配方 && 需要图纸(form.配方.品质) && !store.learned(form.配方));
+const 检定 = computed(() => {
+  const special = tab.value === 'ammo';
+  const recipe = special ? { 行业: '工程' as const, 品质: ammo.品质 } : form.配方;
+  if (!recipe || !store.playerSnapshot.头部) return null;
+  const maker = makerFor(recipe.行业);
+  if (!maker) return null;
+  const high = special ? store.coreDetails({ 物品名: ammo.核心材料, 数量: 1 }, store.bag).阶位 > ammo.阶位 : form.越阶材料;
+  return 预览检定(recipe.品质, special ? ammo.阶位 : form.阶位, recipe.行业, maker, store.facilityInfo(),
+    !special && 缺图纸.value, high, !special && form.劣质材料);
 });
+function 新周期() {
+  if (window.confirm('清零本聊天的工匠周期额度？已获得的职业经验会保留。')) store.resetPexpCycle();
+}
 
-// ---- v2.1：制作页必须摊开「成品数值从哪来」（AI 图纸的 种类 是自创名，数值其实取自 参照模板）----
-
-/** 成功档波动说明（与 store.ts 确认框里的同一句）：防具的装备防御/闪避、饰品与装备的主/副属性加成，
- *  以及恢复类道具的恢复量，在「成功」档会被 fluctuate 到基准的 80%~100%（精制/杰作取基准，失败/大失败
- *  不产出）。伤害骰/倍率/负重、爆炸物的附加固定伤害不波动，故那几项后面不挂这句。 */
 const 波动说明 = '（成功档 80%~100% 波动）';
 
 /** 表内取武器数值：非法模板/阶位（AI·GM 直写背包的坏图纸）不抛错，返回 null 由调用方给可读文案。
@@ -664,22 +755,23 @@ const 数值来源文本 = computed(() => {
   if (r.装备子类 === '饰品') {
     const b = 饰品数值(form.阶位, r.品质);
     return b
-      ? `饰品数值：主属性加成 +${b.主} / 副属性 +${b.副}${波动说明}（无伤害骰/防御/负重）`
+      ? `饰品数值：主属性加成 +${b.主} / 副属性 +${b.副}${波动说明}${r.原重 == null ? "（无伤害骰/防御/负重）" : ` / 负重 ${actualWeight(r.原重,form.阶位,0)}kg`}`
       : '饰品数值：只加主/副属性加成（阶位或品质非法，取不到数值）';
   }
   const 模板 = r.参照模板 || form.子类型;
   if (!模板) return '未指定数值参照——请在下面选一个武器/防具类型';
   if (r.装备子类 === '武器') {
     const w = 武器数值(模板, form.阶位, r.品质);
+    if (w?.装备防御 != null) return `数值参照【${模板}】→ 主CON / 防御 ${w.装备防御} / 负重 ${actualWeight(r.原重,form.阶位,w.负重)}kg / 不能攻击`;
     return w
-      ? `数值参照【${模板}】→ 伤害骰 ${w.伤害骰} / 倍率 ${w.倍率} / 负重 ${w.负重}kg`
+      ? `数值参照【${模板}】→ 伤害骰 ${w.伤害骰} / 倍率 ${w.倍率} / 负重 ${actualWeight(r.原重,form.阶位,w.负重)}kg`
       : `数值参照【${模板}】取不到数值（模板或阶位非法），制作会失败`;
   }
   if (r.装备子类 === '防具') {
     const a = 防具数值(模板, form.阶位, r.品质);
     // 波动说明紧跟在**会波动的那两项**（防御/闪避）后面，别让它看起来像在说负重也波动
     return a
-      ? `数值参照【${模板}】→ 装备防御 ${a.装备防御} / 闪避 ${a.装备闪避}${波动说明} / 负重 ${a.负重}kg`
+      ? `数值参照【${模板}】→ 装备防御 ${a.装备防御} / 闪避 ${a.装备闪避}${波动说明} / 负重 ${actualWeight(r.原重,form.阶位,a.负重)}kg`
       : `数值参照【${模板}】取不到数值（模板或阶位非法），制作会失败`;
   }
   return '';
@@ -694,7 +786,7 @@ function 切换折叠(key: string): void {
 }
 
 /** 品质 → 名称配色（白/蓝沿用既有 q-blue，金/紫对齐工坊的琥珀/紫色系） */
-const 品质类: Record<Quality, string> = { 白色: '', 蓝色: 'q-blue', 金色: 'q-gold', 紫色: 'q-purple' };
+const 品质类: Record<Quality, string> = { 白色: '', 绿色: 'q-green', 蓝色: 'q-blue', 金色: 'q-gold', 紫色: 'q-purple' };
 
 /** 内置配方（模板 + 标准货）：只读展示，无删除/上传 */
 const 基础配方 = computed(() => store.allRecipes.filter(r => r.来源 === '模板' || r.来源 === '标准'));
@@ -717,7 +809,7 @@ function 效果文本(e: 配方['效果'][number]): string {
 
 /** 成品数值要点（v2.1 的「名字与数值分家」）：装备 = 自由的种类名 + 数值来源的参照模板；
  *  道具 = AI 产出的结构化类型与固定值。制作页与配方卡共用这一行——两处都不能只显示名字，
- *  否则玩家看不出「浮游炮」的数值其实来自「突击步枪」。 */
+ *  否则玩家看不出「浮游炮」的数值其实来自「弩」。 */
 function 数值摘要(r: 配方): string {
   if (r.成品类型 === '道具') return `${r.道具类型}${r.道具固定值 ? `·固定值 ${r.道具固定值}` : ''}`;
   const 种类 = r.装备基础 ? `种类：${r.装备基础}` : '';
@@ -741,7 +833,7 @@ const 定制 = reactive({
   /** 自由文本种类名（如「浮游炮」）：只参与显示与命名，数值另走下面的「数值参照」 */
   种类: '',
   数值参照: '',
-  品质: '金色' as '金色' | '紫色',
+  品质: '蓝色' as '蓝色' | '金色' | '紫色',
   阶位: 1,
   核心材料: [] as string[],
   行业: '锻造' as 行业,
@@ -820,10 +912,11 @@ function 已掌握(名称: string): boolean {
   return Object.hasOwn(store.配方库, 名称);
 }
 
-/** 数值参照候选（参照模板）：按图纸的 装备子类 给对应表（武器=9 种武器名 / 防具=5 光谱 / 饰品=无）。
+/** 数值参照候选（参照模板）：按图纸的 装备子类 给对应表（武器及防具=六档与旧图纸 / 饰品=无）。
  *  v2.1：这一栏承载的是**数值来源**，与自由的「种类」名是两个字段——写错会让 buildEquip 抛错或取错数值，
  *  故选不出错值。三张表**两两不相交**（武器名 vs 光谱 vs 空集），故「属于哪个子类」可由值本身判定。 */
-function 模板选项(子类: string): readonly string[] {
+function 模板选项(子类: string, 新制 = false): readonly string[] {
+  if (新制) return 子类 === '武器' ? weaponTemplates : 子类 === '防具' ? armorTemplates : [];
   return 子类 === '武器' ? weaponTypes : 子类 === '防具' ? armorTypes : [];
 }
 
@@ -908,7 +1001,7 @@ async function 丢弃(物品名: string): Promise<void> {
 function pickRecipe(r: 配方) {
   form.配方 = r;
   form.阶位 = r.来源 === '模板' ? 1 : r.阶位 || 1;
-  form.子类型 = r.装备子类 === '武器' ? weaponTypes[2] : r.装备子类 === '防具' ? '轻装' : '';
+  form.子类型 = r.装备子类 === '武器' ? '中型近战' : r.装备子类 === '防具' ? '中型防具' : '';
   form.数量 = 1;
   form.核心材料 = [];
   store.lastOutcome = null; // 换配方清掉上一次结果，避免误显
@@ -956,6 +1049,12 @@ onMounted(() => {
 .crf-card { border: 1px solid rgba(127,127,127,.3); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
 .cc-head { display: flex; justify-content: space-between; align-items: center; }
 .cc-name { font-weight: 700; }
+.cycle-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 12px; font-size: 12px; }
+.cycle-bar small { flex-basis: 100%; }
+.crf-tab { white-space: nowrap; }
+.crf-tab:nth-child(3) { flex: 1.6; }
+.cc-line { overflow-wrap: anywhere; }
+.q-green { color: #27996c; }
 .q-blue { color: #4a90d9; }
 .q-gold { color: #d4a017; }
 .q-purple { color: #9b59b6; }

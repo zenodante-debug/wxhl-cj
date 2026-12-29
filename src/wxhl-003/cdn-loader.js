@@ -34,22 +34,24 @@ let __wxhlVue;
 let __wxhlPinia;
 let __wxhlKlona;
 try {
-  __wxhlVue = globalThis.Vue || await __wxhlImportFirst('Vue', [
-    'https://cdn.jsdelivr.net/npm/vue@3.5.13/+esm',
-    'https://testingcf.jsdelivr.net/npm/vue@3.5.13/+esm',
-    'https://esm.sh/vue@3.5.13'
+  [__wxhlVue, __wxhlPinia, __wxhlKlona] = await Promise.all([
+    globalThis.Vue || __wxhlImportFirst('Vue', [
+      'https://cdn.jsdelivr.net/npm/vue@3.5.13/+esm',
+      'https://testingcf.jsdelivr.net/npm/vue@3.5.13/+esm',
+      'https://esm.sh/vue@3.5.13'
+    ]),
+    __wxhlImportFirst('Pinia', [
+      'https://cdn.jsdelivr.net/npm/pinia@3.0.4/+esm',
+      'https://testingcf.jsdelivr.net/npm/pinia@3.0.4/+esm',
+      'https://esm.sh/pinia@3.0.4'
+    ]),
+    __wxhlImportFirst('klona', [
+      'https://cdn.jsdelivr.net/npm/klona@2.0.6/+esm',
+      'https://testingcf.jsdelivr.net/npm/klona@2.0.6/+esm',
+      'https://esm.sh/klona@2.0.6'
+    ])
   ]);
   globalThis.Vue = __wxhlVue;
-  __wxhlPinia = await __wxhlImportFirst('Pinia', [
-    'https://cdn.jsdelivr.net/npm/pinia@3.0.4/+esm',
-    'https://testingcf.jsdelivr.net/npm/pinia@3.0.4/+esm',
-    'https://esm.sh/pinia@3.0.4'
-  ]);
-  __wxhlKlona = await __wxhlImportFirst('klona', [
-    'https://cdn.jsdelivr.net/npm/klona@2.0.6/+esm',
-    'https://testingcf.jsdelivr.net/npm/klona@2.0.6/+esm',
-    'https://esm.sh/klona@2.0.6'
-  ]);
 } catch (error) {
   __wxhlShowBootError(error);
   throw error;

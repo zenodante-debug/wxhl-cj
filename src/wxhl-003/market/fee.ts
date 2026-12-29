@@ -1,6 +1,7 @@
+import { gradeAllowance } from '../../../cloudflare/wxhl-market/sixGrades.js';
 import { 归一位阶 } from '../dice';
-import { BASE, type MarketItemSnapshot } from './priceTable';
-import { BONUS, ARMOR_MULT } from './equipRules';
+import { BASE, parseQuality, type MarketItemSnapshot } from './priceTable';
+import { ARMOR_MULT, armorMaxT1, BONUS } from './equipRules';
 
 // ================================================================
 // 无限回廊 · 超模上架费（2026-09-23 用户定稿）
@@ -77,7 +78,8 @@ export function baseUpOf(kind: 'equip' | 'goods', item: MarketItemSnapshot, cate
   // 运行时行为不变 —— `base ? base[0] : …` 本来就兜住了查不到的情况。
   const table: Record<string, [number, number]> | undefined =
     (kind === 'equip' && category ? (BASE as Record<string, Record<string, [number, number]>>)[category] : undefined) ?? BASE.武器;
-  const base = table?.[String(item.品质 ?? '')];
+  const q = parseQuality(item.品质)?.quality;
+  const base = q ? table?.[q] : undefined;
   return base ? base[0] : BASE.武器.白色[0];
 }
 
@@ -102,7 +104,7 @@ const ARMOR_TOLERANCE = 6;
 /**
  * 确定性超模反查（不需要 AI）：**属性加成超出该品质当前阶位的最高值 → 往上升一阶，算超模**。
  * 饰品强化等级计入属性加成上限（强化每级 +1 属性加成，世界书<装备与消耗品系统>）。
- * 防御/闪避按各阶位合理上限（15 × 修正系数）反查，防具强化不计入（已有上限表）。
+ * 防御/闪避按各阶位合理上限反查，六档装备计入对应强化。
  * 返回 null = 数值层面没有超出名义阶位。
  */
 export function assessDeterministic(
@@ -114,7 +116,9 @@ export function assessDeterministic(
     const n = Number(v);
     return Number.isFinite(n) ? n : 0;
   };
-  const row = (BONUS as Record<string, Record<string, number[]>>)[cls.category]?.[cls.quality];
+  const normQuality = parseQuality(cls.quality)?.quality ?? cls.quality;
+  const row = (BONUS as Record<string, Record<string, number[]>>)[cls.category]?.[normQuality];
+  const allowance = gradeAllowance(item, normQuality, cls.category);
   const points: string[] = [];
   let realIdx = nominalIdx;
 
@@ -125,10 +129,10 @@ export function assessDeterministic(
       const 强化 = cls.category === '饰品' ? Math.max(0, num(item.强化等级)) : 0;
       const 主 = num(item.主属性加成);
       if (主 > 0) {
-        const idx = invertBench(主, row.map(v => v + 强化 + ATTR_SLACK));
+        const idx = invertBench(主, row.map(v => v + 强化 + allowance.main + ATTR_SLACK));
         if (idx > nominalIdx) {
           realIdx = Math.max(realIdx, idx);
-          points.push(`主属性加成 ${主} 已达到「${realTierName(idx)}」规格（${cls.quality}·${cls.category}名义阶位最高约 ${row[nominalIdx] ?? 0}${强化 > 0 ? `+强化${强化}` : ''}，放宽+${ATTR_SLACK}）`);
+          points.push(`主属性加成 ${主} 已达到「${realTierName(idx)}」规格（${normQuality}·${cls.category}名义阶位最高约 ${(row[nominalIdx] ?? 0) + allowance.main}${强化 > 0 ? `+强化${强化}` : ''}，放宽+${ATTR_SLACK}）`);
         }
       }
       const 副 = num(item.副属性加成);
@@ -143,17 +147,19 @@ export function assessDeterministic(
     }
   }
 
-  // 防御/闪避：各阶位合理上限 = 15 × 修正系数（+容差）；超脱阶无上限
+  // 防御/闪避：各阶位合理上限 = armorMaxT1(品质) × 修正系数（常规 20，黑装 30，+容差）；超脱阶无上限
   if (nominalIdx < 5) {
     const 防 = Math.abs(num(item.装备防御));
     const 闪 = Math.abs(num(item.装备闪避));
-    const capBench = ARMOR_MULT.map(m => 15 * m + ARMOR_TOLERANCE);
+    const t1Cap = armorMaxT1(normQuality);
     for (const [label, v] of [['装备防御', 防], ['装备闪避', 闪]] as const) {
       if (v > 0) {
+        const cap = Math.max(t1Cap, label === '装备防御' ? allowance.defence : allowance.dodge);
+        const capBench = ARMOR_MULT.map(m => cap * m + ARMOR_TOLERANCE);
         const idx = invertBench(v, capBench);
         if (idx > nominalIdx) {
           realIdx = Math.max(realIdx, idx);
-          points.push(`${label} ${v} 已达到「${realTierName(idx)}」规格（名义阶位合理上限约 ${capBench[nominalIdx] ?? 21}）`);
+          points.push(`${label} ${v} 已达到「${realTierName(idx)}」规格（名义阶位合理上限约 ${capBench[nominalIdx] ?? t1Cap + ARMOR_TOLERANCE}）`);
         }
       }
     }

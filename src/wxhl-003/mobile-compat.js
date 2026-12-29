@@ -17,6 +17,7 @@
   let frameId = null, disposed = false, root = null, button = null;
   let buttonSignature = '', panelSignature = '', panelElement = null;
   let settingsRaw, phoneScale = 1;
+  let posRaw, posCached = null;
   const bindings = new Map();
   const isPhone = () => Boolean(hostWindow.matchMedia?.('(pointer: coarse)')?.matches || hostWindow.matchMedia?.('(hover: none)')?.matches || (hostWindow.visualViewport?.width || hostWindow.innerWidth || 9999) <= 768);
   const viewport = () => ({left:hostWindow.visualViewport?.offsetLeft || 0, top:hostWindow.visualViewport?.offsetTop || 0, width:hostWindow.visualViewport?.width || hostWindow.innerWidth, height:hostWindow.visualViewport?.height || hostWindow.innerHeight});
@@ -35,8 +36,18 @@
     const dx = left - rect.left, dy = top - rect.top;
     if (Math.abs(dx) > .5 || Math.abs(dy) > .5) setImportant(el, {left:`${left + dx}px`, top:`${top + dy}px`});
   };
+  const cachePosition = raw => {
+    if (raw !== posRaw) {
+      posRaw = raw;
+      try {
+        const value = JSON.parse(raw);
+        posCached = Number.isFinite(value?.left) && Number.isFinite(value?.top) ? value : null;
+      } catch (_) { posCached = null; }
+    }
+    return posCached;
+  };
   const savedPosition = () => {
-    try { const value = JSON.parse(hostWindow.localStorage.getItem(positionKey)); return Number.isFinite(value?.left) && Number.isFinite(value?.top) ? value : null; } catch (_) { return null; }
+    try { return cachePosition(hostWindow.localStorage.getItem(positionKey)); } catch (_) { return posCached; }
   };
   const scale = () => {
     try {
@@ -93,7 +104,9 @@
       try { el.releasePointerCapture(event.pointerId); } catch (_) {}
       if (state.moved) {
         place(el, state.left, state.top);
-        try { hostWindow.localStorage.setItem(positionKey, JSON.stringify({left:state.left, top:state.top})); } catch (_) {}
+        posCached = {left:state.left, top:state.top};
+        posRaw = JSON.stringify(posCached);
+        try { hostWindow.localStorage.setItem(positionKey, posRaw); } catch (_) {}
         suppressClickUntil = Date.now() + 500;
         event.preventDefault();
         buttonSignature = '';
@@ -148,11 +161,11 @@
     if (records.some(record => record.type === 'childList' || record.target.matches?.('.phone-frame,.panel-overlay,.float-btn,#wxhl003-root'))) schedule();
   });
   const update = () => {
+    for (const [el, unbind] of bindings) if (!el.isConnected) { unbind(); bindings.delete(el); }
     const nextRoot = hostDocument.getElementById('wxhl003-root');
     if (nextRoot !== root) {
       rootObserver.disconnect(); root = nextRoot; button = null; buttonSignature = ''; panelElement = null; panelSignature = '';
       if (root) rootObserver.observe(root, {childList:true, subtree:true, attributes:true, attributeFilter:['class','style']});
-      for (const [el, unbind] of bindings) if (!el.isConnected) { unbind(); bindings.delete(el); }
     }
     if (!isPhone() || !root) return;
     const view = viewport();
@@ -174,9 +187,12 @@
     fitPanel(view);
   };
   const hostObserver = new hostWindow.MutationObserver(schedule);
-  hostObserver.observe(hostDocument.body || hostDocument.documentElement, {childList:true, attributes:true, attributeFilter:['class','style']});
+  hostObserver.observe(hostDocument.body || hostDocument.documentElement, { childList: true });
   const resize = () => { buttonSignature = ''; panelSignature = ''; schedule(); };
-  const storage = event => { if (event.key === 'wxhl003_settings' || event.key === positionKey) schedule(); };
+  const storage = event => {
+    if (event.key === positionKey || event.key === null) cachePosition(event.newValue);
+    if (event.key === 'wxhl003_settings' || event.key === positionKey || event.key === null) schedule();
+  };
   hostWindow.addEventListener('resize', resize);
   hostWindow.addEventListener('storage', storage);
   hostWindow.visualViewport?.addEventListener('resize', resize);

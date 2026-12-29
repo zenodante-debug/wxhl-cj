@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { ENEMY_KINDS, EnemyGenResultSchema, assembleEnemyPanelFromEntity, computeDerivedStats, mapEnemyToVariables, 前端已代算 } from '../enemyRules';
+import {
+  ENEMY_KINDS,
+  EnemyGenResultSchema,
+  assembleEnemyPanelFromEntity,
+  computeDerivedStats,
+  mapEnemyToVariables,
+  前端已代算,
+  应用世界敌意到敌人变量,
+  计算成长裸值,
+  衍生额外加成键,
+} from '../enemyRules';
 
 const 一只杂兵 = {
   名称: '腐化游民',
@@ -81,10 +91,9 @@ describe('mapEnemyToVariables', () => {
     expect(有加成.属性.自定义加成).toEqual({ STR: 5, AGI: 0, CON: 0, PER: 0 });
   });
 
-  it('衍生属性只写 7 个额外加成, 不写任何最大值/当前值', () => {
-    expect(Object.keys(v.衍生属性).sort()).toEqual(
-      ['HP额外加成', 'MP额外加成', '耐力额外加成', '防御额外加成', '闪避额外加成', '移动距离额外加成', '负重额外加成'].sort(),
-    );
+  it('衍生属性只写 15 个额外加成, 不写任何最大值/当前值', () => {
+    expect(Object.keys(v.衍生属性).sort()).toEqual([...衍生额外加成键].sort());
+    expect(衍生额外加成键).toHaveLength(15);
     for (const bad of ['HP_最大', 'MP_最大', '耐力_最大', '防御', '闪避值', '移动距离', '负重_上限', 'HP_当前', 'MP_当前', '耐力_当前']) {
       expect(v.衍生属性).not.toHaveProperty(bad);
     }
@@ -102,7 +111,7 @@ describe('mapEnemyToVariables', () => {
 });
 
 describe('assembleEnemyPanelFromEntity', () => {
-  const p = assembleEnemyPanelFromEntity('腐化游民', mapEnemyToVariables(结果.敌人[0] as any) as any, '极低单体，集群麻烦');
+  const p = assembleEnemyPanelFromEntity('腐化游民', mapEnemyToVariables(结果.敌人[0] as any), '极低单体，集群麻烦', { 赛季信息: { 当前赛季: 49, 当前副本周期: 2 } });
   it('以 <enemy> 包裹并闭合', () => {
     expect(p.startsWith('<enemy>')).toBe(true);
     expect(p.trimEnd().endsWith('</enemy>')).toBe(true);
@@ -126,14 +135,14 @@ describe('assembleEnemyPanelFromEntity', () => {
   });
 
   // ===== 严格对齐用户规则第七步的逐字格式 =====
-  it('[生命] 按 6-2 公式写 最大HP/最大HP（满血出场）, 不再占位', () => {
-    expect(p).toContain('[生命|112/112]');
+  it('超时复用状态栏，天赋 CON+1 计入实际属性', () => {
+    expect(p).toContain('[生命|120/120 | MP: 30/30]');
   });
   it('[属性] 行严格形状: 【等级】Lv.X | 【阶位】X | STR:.. 四维', () => {
-    expect(p).toContain('[属性|【等级】Lv.6 | 【阶位】一阶 | STR:12 | AGI:8 | CON:14 | PER:8]');
+    expect(p).toContain('[属性|【等级】Lv.6 | 【阶位】一阶 | STR: 12 | AGI: 8 | CON: 15 | PER: 8]');
   });
-  it('[防御] 行按 6-2 公式写 防御 / 闪避值, 不再占位', () => {
-    expect(p).toContain('[防御|【防御】2 | 【闪避】11]');
+  it('[防御] 行按守方位阶写防御与闪避，保留小数', () => {
+    expect(p).toContain('[防御|【防御】3 | 【闪避】11.05]');
   });
   it('[底牌] 行严格形状: 【称号】 / 【天赋】 / 【血统】', () => {
     expect(p).toContain('[底牌|【称号】无 / 【天赋】腐臭血肉（腐臭--被近战命中时使对方中毒1回合） / 【血统】感染者（病源--免疫同类毒素）]');
@@ -192,15 +201,15 @@ describe('assembleEnemyPanelFromEntity（前端已代算）', () => {
     const 实体: any = { ...已代算实体, 衍生属性: { ...已代算实体.衍生属性, 防御: 0, 闪避值: -8 } };
     const p = assembleEnemyPanelFromEntity('腐化游民', 实体, '极低单体，集群麻烦');
     expect(p).toContain('[防御|【防御】0 | 【闪避】-8]');
-    expect(p).not.toContain('—'); // 0 与负数都算「有值」, 整块面板一个 — 都不该出现
+    expect(p).toContain('【闪避】-8');
   });
 
   it('已代算但 属性.实际 缺失: [属性] 四维印 —, 不退回 属性.基础、也不是 NaN', () => {
     const 无实际: any = { ...已代算实体, 属性: { 基础: 基础实体.属性.基础 } };
     expect(前端已代算(无实际)).toBe(true);
     const p = assembleEnemyPanelFromEntity('腐化游民', 无实际, '极低单体，集群麻烦');
-    expect(p).toContain('[属性|【等级】Lv.6 | 【阶位】一阶 | STR:— | AGI:— | CON:— | PER:—]');
-    expect(p).not.toContain('STR:12'); // 不是 属性.基础
+    expect(p).toContain('[属性|【等级】Lv.6 | 【阶位】一阶 | STR: — | AGI: — | CON: — | PER: —]');
+    expect(p).not.toContain('STR: 12');
     expect(p).not.toContain('NaN');
   });
 
@@ -217,14 +226,14 @@ describe('assembleEnemyPanelFromEntity（前端已代算）', () => {
   it('[生命] 已代算但缺 HP_当前 时印 `—/最大`, 不拿 HP_最大 顶成满血', () => {
     const 无当前HP: any = { ...已代算实体, 衍生属性: { ...已代算实体.衍生属性, HP_当前: undefined } };
     const p = assembleEnemyPanelFromEntity('腐化游民', 无当前HP, '极低单体，集群麻烦');
-    expect(p).toContain('[生命|—/900]');
-    expect(p).not.toContain('[生命|900/900]'); // 受伤的敌人不能被印成满血
+    expect(p).toContain('[生命|—/900 | MP:');
+    expect(p).not.toContain('[生命|900/900');
   });
 
   it('[生命] 取实体里的 HP_当前/HP_最大, 不是模块自算值', () => {
     const p = assembleEnemyPanelFromEntity('腐化游民', 已代算实体, '极低单体，集群麻烦');
-    expect(p).toContain('[生命|700/900]');
-    expect(p).not.toContain('[生命|112/112]'); // 模块自算的杂兵回退值
+    expect(p).toContain('[生命|700/900 | MP:');
+    expect(p).not.toContain('[生命|120/120');
   });
 
   it('[防御] 取实体里的 防御/闪避值, 不是模块自算值', () => {
@@ -243,9 +252,9 @@ describe('assembleEnemyPanelFromEntity（前端已代算）', () => {
   });
 
   it('[属性] 四维取 属性.实际（含装备加成）, 不是 属性.基础', () => {
-    const p = assembleEnemyPanelFromEntity('腐化游民', 已代算实体, '极低单体，集群麻烦');
-    expect(p).toContain('STR:40');   // 实际
-    expect(p).not.toContain('STR:12'); // 基础
+    const p = assembleEnemyPanelFromEntity('腐化游民', 已代算实体);
+    expect(p).toContain('STR: 40');
+    expect(p).not.toContain('STR: 12');
   });
 
   it('实体字段大量缺失也不抛错, 仍返回闭合的 <enemy>…</enemy>', () => {
@@ -261,22 +270,22 @@ describe('assembleEnemyPanelFromEntity（回退路径 · 阶位不可识别）',
   const 基础实体: any = mapEnemyToVariables(结果.敌人[0] as any);
   const 造 = (阶位: string): any => ({ ...基础实体, 头部: { ...基础实体.头部, 阶位 } });
 
-  it('阶位「无」: 生命与防御/闪避印 —, 但 [属性] 行照常显示那个可疑原值', () => {
+  it('阶位无法识别时标明待刷新，保留可疑阶位', () => {
     const 实体 = 造('无');
     expect(前端已代算(实体)).toBe(false); // 走回退路径
-    const p = assembleEnemyPanelFromEntity('腐化游民', 实体, '极低单体，集群麻烦');
-    expect(p).toContain('[生命|—/—]');
+    const p = assembleEnemyPanelFromEntity('腐化游民', 实体, '极低单体，集群麻烦', { 赛季信息: { 当前副本周期: 3 } });
+    expect(p).toContain('[生命|待刷新 | MP: 待刷新]');
     expect(p).toContain('[防御|【防御】— | 【闪避】—]');
     // 阶位原值必须让人看得见（这是排查依据）, 不能被归一掉、也不能被抹成「无阶位」
-    expect(p).toContain('[属性|【等级】Lv.6 | 【阶位】无 | STR:12 | AGI:8 | CON:14 | PER:8]');
-    // 不得再出现「按一阶系数算出来的数」（一阶时是 112 / 2 / 11）—— 那正是本轮要消灭的静默错位阶
-    expect(p).not.toContain('[生命|112/112]');
+    expect(p).toContain('【阶位】无 | STR: — | AGI: — | CON: — | PER: —');
+    expect(p).not.toContain('[生命|120/120');
     expect(p).not.toContain('【防御】2 |');
   });
 
   it('别名归一: 阶位「1阶」的派生数值与「一阶」逐字相同', () => {
-    const 别名 = assembleEnemyPanelFromEntity('腐化游民', 造('1阶'), 'x');
-    const 规范 = assembleEnemyPanelFromEntity('腐化游民', 造('一阶'), 'x');
+    const c = { 赛季信息: { 当前赛季: 49, 当前副本周期: 2 } };
+    const 别名 = assembleEnemyPanelFromEntity('腐化游民', 造('1阶'), 'x', c);
+    const 规范 = assembleEnemyPanelFromEntity('腐化游民', 造('一阶'), 'x', c);
     // [属性] 行刻意显示各自的原值（见上一条）, 故只比对两个派生数值行
     const 派生行 = (s: string) =>
       s
@@ -284,8 +293,8 @@ describe('assembleEnemyPanelFromEntity（回退路径 · 阶位不可识别）',
         .filter(l => l.startsWith('[生命|') || l.startsWith('[防御|'))
         .join('\n');
     expect(派生行(别名)).toBe(派生行(规范));
-    expect(别名).toContain('[生命|112/112]');
-    expect(别名).toContain('[防御|【防御】2 | 【闪避】11]');
+    expect(别名).toContain('[生命|120/120 | MP: 30/30]');
+    expect(别名).toContain('[防御|【防御】3 | 【闪避】11.05]');
     expect(别名).not.toContain('—');
   });
 
@@ -297,8 +306,8 @@ describe('assembleEnemyPanelFromEntity（回退路径 · 阶位不可识别）',
   });
 });
 
-// ===== 用户规则 6-2 的衍生属性公式（只用于面板, 不写变量） =====
-const 七键 = ['HP额外加成', 'MP额外加成', '耐力额外加成', '防御额外加成', '闪避额外加成', '移动距离额外加成', '负重额外加成'];
+// ===== 13.1 攻防与等级成长衍生属性公式（只用于面板回退, 不写变量） =====
+const 十五键 = [...衍生额外加成键];
 
 describe('computeDerivedStats（6-2 公式）', () => {
   const 基准 = { 类型: '杂兵', 阶位: '一阶', 属性基础: { STR: 12, AGI: 8, CON: 14, PER: 8 }, 衍生额外加成: {}, 装备: {} };
@@ -326,14 +335,14 @@ describe('computeDerivedStats（6-2 公式）', () => {
       衍生额外加成: { HP额外加成: 100, MP额外加成: 0, 耐力额外加成: 0, 防御额外加成: 5, 闪避额外加成: 2, 移动距离额外加成: 1, 负重额外加成: 50 },
       装备: { 头部: { 名称: '头盔', 装备防御: 10, 装备闪避: 3 }, 主武器: { 名称: '巨剑', 装备防御: 0, 装备闪避: 0 } },
     } as any;
-    // 二阶系数2: CON修正50 / AGI修正30 / PER修正10
+    // 二阶系数2: CON修正50 / AGI修正30 / PER修正10; 真防T = 档位2(CON30) + floor(50×3%)=1 = 3
     const d = computeDerivedStats(boss);
     expect(d.最大HP).toBe((50 + 5) * 20 + 100); // 1200
     expect(d.最大MP).toBe(10 * 10 + 0); // 100
     expect(d.最大耐力).toBe((50 + 5) * 10 + 0); // 550
-    expect(d.防御).toBe(Math.floor((50 + 5) * 0.2) + 10 + 5); // 11+15 = 26
-    expect(d.闪避值).toBe(10 + Math.floor(30 * 0.5) + 3 + 2); // 30
-    expect(d.移动距离).toBe(5 + 30 + 1); // 36
+    expect(d.防御).toBe(Math.floor((50 + 5) * 0.2) + 10 + 5 + 3); // 11+15+3 = 29
+    expect(d.闪避值).toBe(10 + 30 * 0.4 + 3 + 2); // 27
+    expect(d.移动距离).toBe(5 + 4 + 5 + 1); // 实际 AGI 20，二阶机动 +5
     expect(d.负重上限).toBe(40 * 5 + 50); // 250
   });
 
@@ -344,18 +353,37 @@ describe('computeDerivedStats（6-2 公式）', () => {
   });
 });
 
-describe('衍生属性白名单重建', () => {
-  it('AI 多给的被禁字段不会漏进变量（按 7 个白名单键重建）', () => {
+describe('衍生属性白名单重建与 05 成长裸值 / 世界敌意写入', () => {
+  it('AI 多给的被禁字段不会漏进变量（按 15 个白名单键重建）', () => {
     const 脏 = {
       ...一只杂兵,
-      衍生额外加成: { HP额外加成: 3, HP_最大: 999, MP_最大: 500, 防御: 77, 闪避值: 123, 耐力_当前: 7 },
+      衍生额外加成: { HP额外加成: 3, 减伤率额外加成: 12, HP_最大: 999, MP_最大: 500, 防御: 77, 闪避值: 123, 耐力_当前: 7 },
     } as any;
     const v: any = mapEnemyToVariables(脏);
-    expect(Object.keys(v.衍生属性).sort()).toEqual([...七键].sort());
+    expect(Object.keys(v.衍生属性).sort()).toEqual([...十五键].sort());
     expect(v.衍生属性.HP额外加成).toBe(3);
+    expect(v.衍生属性.减伤率额外加成).toBe(12);
     for (const bad of ['HP_最大', 'MP_最大', '防御', '闪避值', '耐力_当前']) {
       expect(v.衍生属性).not.toHaveProperty(bad);
     }
+  });
+
+  it('计算成长裸值：支持异项配对、同项专精 +5 与 CR 裸值增幅', () => {
+    // BOSS Lv.21: n=20, q=4 -> 主=20+20-4=36, 副=5+8=13, 余=5+4=9
+    expect(计算成长裸值('BOSS', 21, 'STR_CON 重装堡垒', 0)).toEqual({ STR: 36, AGI: 9, CON: 13, PER: 9 });
+    // 同项专精 AGI_AGI: 主=36+5=41, 其余三项=9
+    expect(计算成长裸值('BOSS', 21, 'AGI_AGI 神速暗影', 0)).toEqual({ STR: 9, AGI: 41, CON: 9, PER: 9 });
+    // CR +20% 增幅向下取整
+    expect(计算成长裸值('BOSS', 21, 'STR_CON 重装堡垒', 20)).toEqual({ STR: 43, AGI: 10, CON: 15, PER: 10 });
+  });
+
+  it('应用世界敌意到敌人变量：记录敌意基值并按 clamp(0..100) 放大一次，不重复叠乘', () => {
+    const baseVar = mapEnemyToVariables({ ...一只杂兵, 构筑: 'STR_CON 重装堡垒', 属性基础: { STR: 20, AGI: 10, CON: 15, PER: 10 } } as any);
+    const scaled = 应用世界敌意到敌人变量(baseVar, 25);
+    expect(scaled.构筑).toBe('STR_CON 重装堡垒 [敌意基值 STR/AGI/CON/PER=20/10/15/10]');
+    expect(scaled.属性.基础).toEqual({ STR: 25, AGI: 12, CON: 18, PER: 12 });
+    // 再次调用不重复放大
+    expect(应用世界敌意到敌人变量(scaled, 50).属性.基础).toEqual({ STR: 25, AGI: 12, CON: 18, PER: 12 });
   });
 });
 

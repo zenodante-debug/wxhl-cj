@@ -9,6 +9,7 @@
 // ================================================================
 import { DUNGEON_GENERATION_RULES } from './data';
 import {
+  CONTRACTOR_COUNTS,
   FEATURE_TAGS,
   GENRES,
   MEDIA_SOURCES,
@@ -32,7 +33,7 @@ import {
 
 export type DungeonRuleMode = 'tagged' | 'legacy';
 
-/** 11 个可开关的生成模块（顺序即旧版/新版的公共字段集合） */
+/** 12 个可开关的生成模块（顺序即旧版/新版的公共字段集合；14.0 新增「契约者人数」） */
 export const DUNGEON_RULE_KEYS = [
   '副本类型',
   '媒介来源',
@@ -45,9 +46,61 @@ export const DUNGEON_RULE_KEYS = [
   '副模块',
   'IP热度',
   '时间限制',
+  '契约者人数',
 ] as const;
 
 export type DungeonRuleFieldKey = (typeof DUNGEON_RULE_KEYS)[number];
+
+/** 途径三（旧本）/ 途径四（自由文本）保留的 4 个模块 */
+export const PARTIAL_KEEP_RULE_KEYS: readonly DungeonRuleFieldKey[] = [
+  '副本类型',
+  '时间限制',
+  '队友标签',
+  '契约者人数',
+] as const;
+
+/** 新规则自选「原著」模式选项值 */
+export const ORIGINAL_MODE_OPTION = '原著';
+
+/** 新规则支持自选「原著」的四个维度 */
+export const ORIGINAL_MODE_FIELDS: readonly DungeonRuleFieldKey[] = [
+  '核心特色标签',
+  '副标签',
+  '队友标签',
+  '副模块',
+] as const;
+
+export function isOriginalModeValue(v?: string | null): boolean {
+  return v === ORIGINAL_MODE_OPTION;
+}
+
+/** 列出本次 build 中被设为「原著」的维度展示名 */
+export function getOriginalModeDimensions(build: Partial<BuildRoll> | undefined | null): string[] {
+  if (!build) return [];
+  const dims: string[] = [];
+  if (build.核心特色标签 === ORIGINAL_MODE_OPTION) dims.push('核心特色标签');
+  if (build.副标签 === ORIGINAL_MODE_OPTION) dims.push('特色副标签');
+  if (build.队友标签 === ORIGINAL_MODE_OPTION) dims.push('队友标签');
+  if (build.副模块 === ORIGINAL_MODE_OPTION) dims.push('副模块');
+  return dims;
+}
+
+/** 契约者人数解析与锁定骰值行格式化 */
+export function resolveContractorCount(build: Partial<BuildRoll> | undefined | null): number {
+  if (!build) return 0;
+  if (typeof build.契约者人数数 === 'number' && Number.isFinite(build.契约者人数数) && build.契约者人数数 > 0) {
+    return build.契约者人数数;
+  }
+  const m = String(build.契约者人数 ?? '').match(/(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
+export function formatContractorCountLine(build: Partial<BuildRoll> | undefined | null): string {
+  const n = resolveContractorCount(build);
+  const label = build?.契约者人数 || (n > 0 ? `${n}人` : '');
+  if (!label || n <= 0) return '- 契约者人数: 未指定';
+  return `- 契约者人数: ${label}（含玩家本人共 ${n} 人，「其他契约者」数组须恰好包含 ${n - 1} 名其他契约者；若上方「队友指定」或「同场指定互动对象」指定了具体契约者，先全部包含这些指定人物，剩余名额仍须按常规匹配参考补足至共 ${n - 1} 名，不得因只指定了 1~2 人就缩减总人数；仅新手副本/主标签7-6/动态事件明确接管名单时按对应强制规则执行）`;
+}
 
 export interface DungeonRuleConfig {
   version: 1;
@@ -96,6 +149,7 @@ export function dungeonRuleFields(mode: DungeonRuleMode): DungeonRuleField[] {
       { key: '副模块', label: '副模块', values: SUB_MODULES, sides: 50 },
       { key: 'IP热度', label: 'IP热度', sides: 40 },
       { key: '时间限制', label: '时间限制', sides: 12 },
+      { key: '契约者人数', label: '契约者人数', values: CONTRACTOR_COUNTS, sides: 5 },
     ];
   }
   // 世界书 10.3: 7-6 已解禁（强制和平 + 玩家主角 + 不匹配其他队友）
@@ -111,6 +165,7 @@ export function dungeonRuleFields(mode: DungeonRuleMode): DungeonRuleField[] {
     { key: '队友标签', label: '队友标签', values: 标签选项, tag: true },
     { key: '副模块', label: '副模块', values: SUB_MODULES, sides: 50 },
     { key: '时间限制', label: '时间限制', sides: 12 },
+    { key: '契约者人数', label: '契约者人数', values: CONTRACTOR_COUNTS, sides: 5 },
   ];
 }
 
@@ -118,7 +173,14 @@ export function dungeonRuleFields(mode: DungeonRuleMode): DungeonRuleField[] {
 export function dungeonRuleCustomFields(config: DungeonRuleConfig): DungeonRuleField[] {
   return dungeonRuleFields(config.mode)
     .filter(field => field.values)
-    .map(field => ({ ...field, values: [...new Set(field.values!)] }));
+    .map(field => {
+      const unique = [...new Set(field.values!)];
+      const values =
+        config.mode === 'tagged' && ORIGINAL_MODE_FIELDS.includes(field.key)
+          ? [ORIGINAL_MODE_OPTION, ...unique]
+          : unique;
+      return { ...field, values };
+    });
 }
 
 /** 时间限制的展示文本（关闭模块时 build.时间限制天 为 null） */
@@ -165,7 +227,9 @@ function finalize(
   inputRecords: RollRecord[],
   config: DungeonRuleConfig,
 ): { build: BuildRoll; records: RollRecord[] } {
-  const records = inputRecords.filter(record => record.标签 !== '副本类型（日常规则覆盖）');
+  const records = inputRecords.filter(
+    record => record.标签 !== '副本类型（日常规则覆盖）' && record.标签 !== '副本类型（标签7-6覆盖）',
+  );
   const 标签骰 = Number(build.核心特色标签骰 ?? 0);
   const 是日常副本 = config.mode === 'legacy' && dungeonRuleEnabled(config, '核心特色标签') && 标签骰 >= 41;
   // 世界书 10.3: 主标签 7-6 解禁后的语义 = 强制和平 + 玩家主角 + 不匹配其他契约者
@@ -230,6 +294,9 @@ export function rollBuildWithRules(
     IP热度: '',
     IP热度骰: 0,
     时间限制天: null,
+    契约者人数: '',
+    契约者人数骰: 0,
+    契约者人数数: undefined,
     是新手副本,
     是日常副本: false,
   };
@@ -281,16 +348,24 @@ export function rollBuildWithRules(
     } else if (field.key === '时间限制') {
       build.时间限制天 = value + 2;
       mapping = dungeonRuleTimeText(build);
+    } else if (field.key === '契约者人数') {
+      const n = value + 3;
+      mapping = n + '人';
+      build.契约者人数 = mapping;
+      build.契约者人数骰 = value;
+      build.契约者人数数 = n;
     } else {
       mapping = field.values![value - 1];
       (build as any)[field.key + '骰'] = value;
     }
     // 一律把映射写回 build（含 IP热度）—— 之前漏写 IP热度 会让锁定值段显示「未指定」,
-    // 与下方明细表自相矛盾; 时间限制已在上面写了 build.时间限制天, 这里跳过
-    if (field.key !== '时间限制') {
+    // 与下方明细表自相矛盾; 时间限制/契约者人数已在上面写好, 这里跳过
+    if (field.key !== '时间限制' && field.key !== '契约者人数') {
       build[field.key as '副本类型' | '媒介来源' | '题材大类' | '来源地域' | 'IP热度'] = mapping as any;
     }
-    setRecord(records, field.label, field.key === '时间限制' ? '1d12+2' : '1d' + field.sides, value, mapping);
+    const expr =
+      field.key === '时间限制' ? '1d12+2' : field.key === '契约者人数' ? '1d5+3' : '1d' + field.sides;
+    setRecord(records, field.label, expr, value, mapping);
   }
 
   return finalize(build, records, config);
@@ -305,11 +380,12 @@ export interface TaggedOverrides {
   副标签?: string;
   队友标签?: string;
   副模块?: string;
+  契约者人数?: string;
 }
 
 /**
  * 把自选覆盖应用到 tagged 掷骰结果上（纯函数）。
- * 标签字段的值形如 `3-4 灵气复苏/现代修仙`; 7-6、与主标签相同的标签、2-5/2-6 互斥对一律拒绝。
+ * 标签字段的值形如 `3-4 灵气复苏/现代修仙` 或 `'原著'`; 与主标签相同的标签、2-5/2-6 互斥对一律拒绝。
  */
 export function applyTaggedOverrides(
   input: BuildRoll,
@@ -325,6 +401,15 @@ export function applyTaggedOverrides(
     if (!choice) continue;
     // 已关闭的模块不参与自选（否则关闭项仍可被手工写入 build）
     if (!dungeonRuleEnabled(config, field.key)) continue;
+    // 14.0 原著自选模式：骰值置 0，清除主/副标签编号及 7-6 覆盖记录
+    if (choice === ORIGINAL_MODE_OPTION && ORIGINAL_MODE_FIELDS.includes(field.key)) {
+      (build as any)[field.key] = ORIGINAL_MODE_OPTION;
+      (build as any)[field.key + '骰'] = 0;
+      if (field.key === '核心特色标签') build.主标签编号 = undefined;
+      if (field.key === '副标签') build.副标签编号 = undefined;
+      setRecord(records, field.label, '自选', 0, '原著（依原著发展，不生成特殊变量）');
+      continue;
+    }
     const values = field.values ?? [];
     const index = values.indexOf(choice);
     if (index < 0) throw new Error('自选' + field.label + '不在当前规则的骰表中，请重新选择');
@@ -337,10 +422,12 @@ export function applyTaggedOverrides(
       骰值 = (tag.category - 1) * 10 + tag.detail;
       if (field.key === '核心特色标签') build.主标签编号 = tag.id;
       if (field.key === '副标签') build.副标签编号 = tag.id;
+    } else if (field.key === '契约者人数') {
+      build.契约者人数数 = index + 4;
     }
     (build as any)[field.key] = mapping;
     (build as any)[field.key + '骰'] = 骰值;
-    setRecord(records, field.label, '自选', field.tag ? choice.split(' ')[0] : 骰值 as number, mapping);
+    setRecord(records, field.label, '自选', field.tag ? choice.split(' ')[0] : (骰值 as number), mapping);
   }
 
   if (build.副标签编号) {
@@ -388,7 +475,22 @@ export function composeDungeonRulePrompt(
       );
     }
     if (field.key === '时间限制') return '- 时间限制: ' + dungeonRuleTimeText(build);
-    if (field.key === '副标签') return '- 特色副标签: ' + (build.副标签 || '本次未触发，不得自行追加');
+    if (field.key === '契约者人数') return formatContractorCountLine(build);
+    if (field.key === '核心特色标签' && build.核心特色标签 === ORIGINAL_MODE_OPTION) {
+      return '- 核心特色标签: 原著（严格依原著设定，不附加特殊标签与特殊变量）';
+    }
+    if (field.key === '副标签') {
+      if (build.副标签 === ORIGINAL_MODE_OPTION) {
+        return '- 特色副标签: 原著（严格依原著设定，不附加特殊标签与特殊变量）';
+      }
+      return '- 特色副标签: ' + (build.副标签 || '本次未触发，不得自行追加');
+    }
+    if (field.key === '队友标签' && build.队友标签 === ORIGINAL_MODE_OPTION) {
+      return '- 队友标签: 原著（严格依原著发展，不附加特殊队友标签与特殊变量）';
+    }
+    if (field.key === '副模块' && build.副模块 === ORIGINAL_MODE_OPTION) {
+      return '- 副模块: 原著（严格依原著发展，不附加副模块机制与特殊变量）';
+    }
     return '- ' + field.label + ': ' + ((build as any)[field.key] || '未指定');
   });
   prompt = prompt.replace(

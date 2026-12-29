@@ -283,12 +283,47 @@ describe('敌人锚定 · 11.1 公式等级 = min(round(保底×系数)+偏移, 
     expect(a.杂兵).toBe(Math.min(Math.round(41 * 0.6) + 4, 60));
   });
 
-  it('敌人等级上限：本阶 20T / 本阶+10 / 下一阶 20(T+1) / 下两阶 20(T+2)', () => {
+  it('敌人等级上限（05 四/五阶封顶口径）：四阶下两阶150、五阶下一阶150/下两阶300', () => {
     expect(敌人等级上限('一阶', 1.0)).toBe(20);
     expect(敌人等级上限('一阶', 8.1)).toBe(30);
     expect(敌人等级上限('一阶', 9.1)).toBe(40);
     expect(敌人等级上限('三阶', 10.0)).toBe(100);
-    expect(敌人等级上限('五阶', 10.0)).toBe(140);
+    expect(敌人等级上限('四阶', 10.0)).toBe(150);
+    expect(敌人等级上限('五阶', 9.1)).toBe(150);
+    expect(敌人等级上限('五阶', 10.0)).toBe(300);
+  });
+});
+
+describe('05 场次锁定与成长定级', () => {
+  it('解析本场锁定头与 S49 C1 新手标记', async () => {
+    const { 解析成长场次, 成长定级, CR裸值增幅 } = await import('../crTable');
+    expect(CR裸值增幅(4)).toBe(10);
+    expect(CR裸值增幅(8)).toBe(20);
+    expect(CR裸值增幅(12)).toBe(25);
+    expect(CR裸值增幅(20)).toBe(30);
+    expect(CR裸值增幅(35)).toBe(0);
+
+    const c = {
+      当前副本任务: { 主线任务: { 说明: '【本场 S49 C1 CR45 T1 L11】击杀区域首领' } },
+      赛季信息: { 当前赛季: 50, 当前副本周期: 3 },
+    };
+    expect(解析成长场次(c)).toEqual({ 新手: true, 锁定: [11, '一阶', 4.5] });
+
+    const plan = 成长定级(c, { 等级: 20, 阶位: '二阶', CR: 1.0 }, [
+      { 评价等级: 'B' },
+      { 评价等级: 'S' },
+      { 评价等级: 'A' },
+      { 评价等级: 'S' },
+    ]);
+    expect(plan.新手).toBe(true);
+    expect(plan.保底).toBe(11);
+    expect(plan.连胜).toBe(3);
+    expect(plan.连胜偏移).toBe(2);
+    expect(plan.增幅).toBe(10);
+    // 杂兵: round(11*0.6)=7 + 4 + 2 = 13; 精英: 10+4+2=16; BOSS: 13+4+2=19 (封顶20)
+    expect(plan.杂兵).toBe(13);
+    expect(plan.精英).toBe(16);
+    expect(plan.BOSS).toBe(19);
   });
 });
 

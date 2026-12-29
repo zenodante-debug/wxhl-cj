@@ -74,7 +74,6 @@ describe('validateAbilities', () => {
     expect(() => validateAbilities({ 能力: [能力({ 来源路径: ['__proto__', 'x'] })] }, src)).toThrow(/来源路径不合法/);
   });
   it('未解锁 / 已放弃状态的能力被过滤', () => {
-    const src = sourceOf(玩家());
     const raw = 玩家() as any;
     raw.职业.职业技能.锻打.状态 = '未解锁';
     expect(validateAbilities({ 能力: [能力()] }, sourceOf(raw))).toHaveLength(0);

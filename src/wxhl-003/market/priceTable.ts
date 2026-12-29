@@ -8,7 +8,8 @@ import { 归一位阶 } from '../dice';
 // ================================================================
 
 export type MarketKind = 'equip' | 'goods';
-export type EquipQuality = '白色' | '蓝色' | '金色' | '紫色' | '银色';
+export const QUALITY_OPTIONS = ['白色', '绿色', '红封', '蓝色', '金色', '紫色', '银色', '红解', '黑色'] as const;
+export type EquipQuality = (typeof QUALITY_OPTIONS)[number];
 export type EquipCategory = '武器' | '防具' | '饰品';
 
 export interface MarketItemSnapshot {
@@ -28,14 +29,41 @@ export interface PriceCheck {
   reason: string;
 }
 
-/** 一阶基准价表 [下限, 上限]（经济系统·恒定物价体系）；与 worker.js 同步
- *  export 供 crafting/blueprint 的图纸定价表做交叉断言（防两表手抄漂移） */
-// 银色 2026-09-23 放开售卖准入：**基准价 = 同表紫色 × 10**（仍是"银装数值等同紫装"，
-// 但作为副本唯一剧情物品，价格按溢价一档走）。与 worker.js 的 BASE 必须同步。
+/** UID 377667 一阶基准价 [下限, 上限]。紫、银、红解同档，与 worker.js 同步。 */
 export const BASE: Record<EquipCategory, Record<EquipQuality, [number, number]>> = {
-  武器: { 白色: [30, 60], 蓝色: [100, 200], 金色: [400, 800], 紫色: [1500, 3000], 银色: [15000, 30000] },
-  防具: { 白色: [15, 40], 蓝色: [50, 150], 金色: [250, 600], 紫色: [1000, 2000], 银色: [10000, 20000] },
-  饰品: { 白色: [20, 40], 蓝色: [60, 150], 金色: [300, 700], 紫色: [1200, 2500], 银色: [12000, 25000] },
+  武器: {
+    白色: [30, 60],
+    绿色: [100, 200],
+    红封: [300, 500],
+    蓝色: [400, 800],
+    金色: [1500, 3000],
+    紫色: [6000, 12000],
+    银色: [6000, 12000],
+    红解: [6000, 12000],
+    黑色: [6600, 15600],
+  },
+  防具: {
+    白色: [15, 40],
+    绿色: [50, 150],
+    红封: [200, 400],
+    蓝色: [250, 600],
+    金色: [1000, 2000],
+    紫色: [4000, 8000],
+    银色: [4000, 8000],
+    红解: [4000, 8000],
+    黑色: [4400, 10400],
+  },
+  饰品: {
+    白色: [20, 40],
+    绿色: [60, 150],
+    红封: [250, 450],
+    蓝色: [300, 700],
+    金色: [1200, 2500],
+    紫色: [5000, 10000],
+    银色: [5000, 10000],
+    红解: [5000, 10000],
+    黑色: [5500, 13000],
+  },
 };
 
 /**
@@ -57,18 +85,20 @@ export interface ParsedQuality {
   gray: boolean;
 }
 
-/** 解析品质字段：白/蓝/金/紫/银（含"灰色封印(紫)"解包）；特殊/无/空 → null（不可定价） */
+const QUALITY_MAP: Record<string, EquipQuality> = {
+  白: '白色', 绿: '绿色', 蓝: '蓝色', 金: '金色', 紫: '紫色', 银: '银色', 黑: '黑色',
+  红封: '红封', 红色封印: '红封', 红封印: '红封',
+  红解: '红解', 红色解封: '红解', 红解封: '红解', 红色: '红解',
+};
+
+/** 灰色封印沿用原品质定价。先拆外层再解析红色的封印状态，兼容「金色职业」等存档标签。 */
 export function parseQuality(raw: unknown): ParsedQuality | null {
   if (typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (!s) return null;
-  const gray = /灰色封印|灰色/.test(s);
-  const m = s.match(/[白蓝金紫银]/);
-  if (!m) return null;
-  const map: Record<string, EquipQuality> = {
-    白: '白色', 蓝: '蓝色', 金: '金色', 紫: '紫色', 银: '银色',
-  };
-  return { quality: map[m[0]], gray };
+  const s = raw.replace(/\s+/g, '');
+  const gray = s.includes('灰色');
+  const original = s.match(/灰色(?:封印)?[(（](.+)[)）]/)?.[1] ?? s;
+  const key = original.replace(/[()（）]/g, '').match(/红色?封印|红色?解封|红封|红解|红色|[白绿蓝金紫银黑]/)?.[0];
+  return key ? { quality: QUALITY_MAP[key], gray } : null;
 }
 
 // ———— 装备信号与分类 ————
@@ -86,6 +116,7 @@ function notNone(v: unknown): boolean {
 export function hasEquipMarkers(item: MarketItemSnapshot): boolean {
   return (
     notNone(item.穿戴门槛) ||
+    item.伤害骰 === 0 || // 科技枪械使用固定面板
     notNone(item.伤害骰) ||
     notNone(item.倍率) ||
     notNone(item.装备防御) ||
@@ -109,7 +140,7 @@ const ARMOR_RE = /防具|头部|躯干|手部|下装|极轻|轻装|中装|重装
 export function parseCategory(item: MarketItemSnapshot): EquipCategory | null {
   const t = String(item.类型 ?? '');
   if (WEAPON_RE.test(t)) return '武器';
-  if (notNone(item.伤害骰)) return '武器';
+  if (item.伤害骰 === 0 || notNone(item.伤害骰)) return '武器';
   if (ACCESSORY_RE.test(t)) return '饰品';
   if (ARMOR_RE.test(t)) return '防具';
   if (notNone(item.装备防御) || notNone(item.装备闪避)) return '防具';
@@ -186,9 +217,9 @@ function priceTierOf(item: MarketItemSnapshot, sellerTier: string): string {
 
 export function checkPrice(kind: MarketKind, item: MarketItemSnapshot, sellerTier: string, price: number): PriceCheck {
   const fail = (reason: string, min = 0, max = 0): PriceCheck => ({ ok: false, min, max, reason });
-  if (!Number.isFinite(price) || price < 0 || price > 10_000_000_000) return fail('价格超出允许范围');
-
   const 阶位 = priceTierOf(item, sellerTier);
+  if (!Number.isFinite(price) || price < 0 || (!isTranscendent(阶位) && price > 10_000_000_000))
+    return fail('价格超出允许范围');
   const f = tierFactor(阶位);
   if (!f) return fail('阶位无法识别');
 
@@ -198,7 +229,7 @@ export function checkPrice(kind: MarketKind, item: MarketItemSnapshot, sellerTie
     // 道具按所填品质查武器表（银色同武器银色）；缺品质/不可识别 → 要求补全（玩家在上架界面填写）
     const parsed = parseQuality(item.品质);
     if (!parsed)
-      return fail('道具需填写品质（白色/蓝色/金色/紫色/银色）——请在上架界面补全后再挂单');
+      return fail('道具需填写品质（白色/绿色/红封/蓝色/金色/紫色/银色/红解/黑色）——请在上架界面补全后再挂单');
     const base = BASE[GOODS_BASE_CATEGORY][parsed.quality];
     const min = Math.floor(base[0] * f * PRICE_FLOOR_RATE);
     // 超脱阶不设价格上限（用户 2026-09-24 定稿）：只守下限

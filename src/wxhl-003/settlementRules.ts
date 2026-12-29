@@ -1,5 +1,6 @@
 import { rollDie, 归一位阶, 晋升奖励前缀 } from './dice';
 import { CR区间 } from './crTable';
+import type { 结算场次 } from './sessionLock';
 import {
   DropItemSchema, checkExistingDrops, dropDisplayText, dropWrites,
 } from './settlementValidation';
@@ -108,23 +109,22 @@ export interface SettlementInputs {
   天赋试炼次数: number;
   /** 用户定稿「职业专属支线直接无视」: 恒传 0（只用于第六步 PEXP 的「掷 50~100 × 条数」） */
   职业专属支线条数: number;
-  /** 结算前的 CR */
+  /** 实时 CR 用于本次变动。进本锁定值决定倍率及炼狱回调资格。 */
   CR: number;
+  进本CR?: number;
+  主线完成?: boolean;
+  跨季?: boolean;
   /** 玩家的阶位, 一阶~五阶 */
   阶位: string;
-  /** 当前的副本周期, **1~10 的整数**（规则第十一步: +1, 超 10 归 1）。缺失/越界一律抛错, 不静默兜底 */
+  /** 日历周期，发奖和滞留均不推进。 */
   旧周期: number;
   旧资格分: number;
   /** 锁定在任务/成就奖励原文里的 RP 汇总（存在时直接使用，不再二次随机掷骰） */
   锁定RP汇总?: number;
   /** 奖励原文中是否出现过锁定 RP */
   使用锁定RP?: boolean;
-  /**
-   * 结算前的**现实日期**（= 快照的 `当前现实日期`, 格式 `2025年5月10日`）。
-   * ⚠️ 不是快照的 `当前现实时间` —— 那个是**时刻**（`凌晨00:01`）, 喂进来 `加天数` 只会恒返回空串。
-   */
+  /** 入场后冻结，实际离本时才折算。 */
   现实日期: string;
-  /** 结算前的现实时刻（如 `下午15:30` / `凌晨00:01`），按 24:1 换算跨日 */
   现实时间?: string;
 }
 
@@ -164,7 +164,7 @@ const 评价倍率表: Record<string, number> = { S: 2.0, A: 1.5, B: 1.2, C: 1.0
  * 这与 `enemyRules.ts` 的「印 `—`」是**不同的失败策略, 刻意的**: 那边的后果是面板局部降级,
  * 这边是**整次结算被挡住** —— 同样的宽容度在两种后果下不是同一个取舍。
  *
- * 绝不 `?? 1` 静默按一阶算 —— 五阶真实是 ×5, 按 ×1 算会让**写进存档的最终 EXP/UP 差 5 倍**,
+ * 绝不 `?? 1` 静默按一阶算 —— 五阶 EXP ×5、UP ×25，按 ×1 会少发奖励，
  * 而玩家拿到的是一个「像真的」的数。
  */
 function 阶数(阶位: string): number {
@@ -192,26 +192,6 @@ export function parseBattleRecord(desc: unknown): { 精英: number; BOSS: number
   };
 }
 
-/** 现实日期按 24:1 换算推进（副本 1 天 = 现实 1 小时）；格式不认识返回空串 */
-function 加天数(日期: string, 天数: number, 现实时间?: string): string {
-  const m = /^(\d+)年(\d+)月(\d+)日$/.exec((日期 ?? '').trim());
-  if (!m) return '';
-  const days = Math.max(0, Number(天数) || 0);
-  let baseMinutes = 0;
-  const timeStr = String(现实时间 ?? '');
-  const tm = /(\d{1,2})\s*[:：]\s*(\d{2})/.exec(timeStr);
-  if (tm) {
-    let h = Number(tm[1]);
-    const min = Number(tm[2]);
-    if (/(?:下午|傍晚|晚上)/.test(timeStr) && h >= 1 && h < 12) h += 12;
-    else if (/凌晨/.test(timeStr) && h === 12) h = 0;
-    baseMinutes = 60 * h + min;
-  }
-  const addRealDays = Math.floor((baseMinutes + 60 * days) / 1440);
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + addRealDays));
-  return `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月${d.getUTCDate()}日`;
-}
-
 /** 全部算术（对齐世界书 uid=64《副本结算》规则） */
 export function computeSettlement(
   输入: SettlementInputs,
@@ -234,11 +214,13 @@ export function computeSettlement(
 
   // ── 倍率（规则第三、四步）────────────────────────────────────────────
   const 评价倍率 = 评价倍率表[输入.评价等级] ?? 0;
-  const 档 = CR区间(输入.CR);
+  const 进本CR = 输入.进本CR ?? 输入.CR;
+  const 档 = CR区间(进本CR);
   const 位阶修正 = 阶数(输入.阶位);
 
   const 最终EXP = Math.round(输入.基础EXP汇总 * 评价倍率 * 档.结算倍率 * 位阶修正);
-  const 最终UP = Math.round(输入.基础UP汇总 * 评价倍率 * 档.结算倍率 * 位阶修正);
+  const K = 位阶修正 ** 2;
+  const 最终UP = Math.round(输入.基础UP汇总 * 评价倍率 * 档.结算倍率 * K);
 
   // ── RP（规则第五步：S+4/A+2/B+1；优先采用锁定 RP；隐藏 BOSS 当场发放不重加）
   let RP = 0;
@@ -250,7 +232,7 @@ export function computeSettlement(
     RP += 输入.成就星数.reduce((和, 星) => 和 + 星, 0);
   }
   RP += 2 * 输入.天赋试炼次数;
-  if (输入.CR >= 10) RP += 掷(3);
+  if (进本CR >= 10 && 输入.主线完成 !== false) RP += 掷(3);
 
   // ── PEXP（规则第六步：Math.floor((100 + 支线PEXP) * 评价倍率)）──────
   let 支线PEXP = 0;
@@ -261,20 +243,17 @@ export function computeSettlement(
   const CR变动表: Record<string, number> = { S: 0.5, A: 0.3, B: 0, C: -0.5, D: -1, F: 0 };
   const CR变动 = CR变动表[输入.评价等级] ?? 0;
   const 更新后CR =
-    输入.CR >= 10
+    进本CR >= 10 && 输入.主线完成 !== false
       ? 3
       : Math.min(10, Math.max(1, Math.round(10 * (输入.CR + CR变动)) / 10));
   const 更新后回廊态度 = CR区间(更新后CR).态度;
 
   // ── 周期 / 时间 / 资格分累加（规则第十一步）──────────────────────────
-  if (!Number.isInteger(输入.旧周期) || 输入.旧周期 < 1) {
+  if (!Number.isInteger(输入.旧周期) || 输入.旧周期 < 1 || 输入.旧周期 > 10) {
     throw new Error(
       '副本周期无法识别, 不能结算（赛季信息.当前副本周期 请写成 1~10 的整数）: ' + JSON.stringify(输入.旧周期),
     );
   }
-  let 新周期 = 输入.旧周期 + 1;
-  if (新周期 > 10) 新周期 = 1;
-
   return {
     评价等级: 输入.评价等级,
     评价倍率,
@@ -294,9 +273,9 @@ export function computeSettlement(
     CR变动,
     更新后CR,
     更新后回廊态度,
-    新周期,
-    新资格分: 输入.旧资格分 + 资格分_本次,
-    新现实日期: 加天数(输入.现实日期, 输入.副本天数, 输入.现实时间),
+    新周期: 输入.旧周期,
+    新资格分: 输入.旧资格分 + (输入.跨季 ? 0 : 资格分_本次),
+    新现实日期: 输入.现实日期,
   };
 }
 
@@ -313,6 +292,8 @@ export function computeSettlement(
  */
 export interface SettlementSnapshot {
   副本名称: string;
+  /** 预览专用，不新增 MVU 字段。 */
+  场次?: ReturnType<typeof 结算场次>;
   当前EXP: number;
   当前UP: number;
   当前RP: number;
@@ -321,14 +302,7 @@ export interface SettlementSnapshot {
   职业等级: number;
   PEXP_升级所需: number;
   当前CR: number;
-  /**
-   * 当前时刻的**日期**（卡的 `当前时间.现实日期`, 格式 `2025年5月10日`）。
-   * 第十一步的「按副本内所待天数更新现实时间」读的就是它。
-   *
-   * ⚠️ **不要拿 `当前现实时间` 来顶这一格** —— 那是**时刻**（格式 `凌晨00:01`）,
-   * `加天数` 的正则锚定 `年月日`, 喂时刻只会恒返回空串（于是现实日期永不更新,
-   * 面板还一直印「格式无法识别」）。
-   */
+  /** 在场及滞留期间的现实日期快照。 */
   当前现实日期: string;
   /**
    * 当前时刻（卡的 `当前时间.现实时间`, 格式 `凌晨00:01`）。
@@ -342,12 +316,13 @@ export interface SettlementSnapshot {
    */
   旧资格分: number;
   /**
-   * 任务名 → 该任务的 `奖励` 原文。**汇总基础奖励 只认这张表**。
+   * 任务名 → 该任务的 `奖励` 原文。旧快照没有分类奖励时使用。
    * 必须包含主线（键名固定为 `主线`）、全部支线、全部隐藏任务、全部成就
    * —— 由 `readSettlementSnapshot` 从 `当前副本任务` 的四个容器摊平而来。
    * 世界事件**不放进来**（它的 `奖励` 字段存的是「影响」文本, 不是数值）。
    */
   任务奖励: Record<string, string>;
+  分类奖励?: Record<string, Record<string, string>>;
   /**
    * 背包里**已有**物品的数量（物品名 → 数量）。
    * ⚠️ 掉落写入必须**累加**到它上面, 不能覆盖 —— 否则玩家原有的同名物品会被结算冲掉。
@@ -371,8 +346,7 @@ export interface SettlementSnapshot {
   /**
    * 主线任务的 `状态` 原文（卡的 `当前副本任务.主线任务.状态`: `已完成` / `进行中` / `失败`）。
    *
-   * 它是评价判定的第一道闸门: **只有 `已完成` 才算主线完成** —— 其余一律 F（主线失败 = 抹杀,
-   * 由 store 在调 AI 之前挡住, 见 `判定评价等级`）。
+   * 日常收束和普通失败分别由 `评定通关` 判定。
    */
   主线状态: string;
   小队成员: { 名称: string; 当前EXP: number; 当前UP: number }[];
@@ -383,14 +357,20 @@ export interface 基础奖励汇总 { EXP: number; UP: number; RP: number; 有�
 
 export function 汇总基础奖励(快照: SettlementSnapshot, ai: SettlementGenResult): 基础奖励汇总 {
   const 表 = 快照.任务奖励 ?? {};
-  const 计入 = ['主线', ...(ai.完成的支线 ?? []), ...(ai.完成的隐藏任务 ?? []), ...(ai.达成的成就 ?? [])];
+  const 计入: [string, string][] = [];
+  if (快照.主线状态 === undefined || 快照.主线状态 === '已完成') 计入.push(['主线', '主线']);
+  for (const [类别, 名单] of [
+    ['支线任务', ai.完成的支线], ['隐藏任务', ai.完成的隐藏任务], ['副本成就', ai.达成的成就],
+  ] as const) {
+    for (const 名 of new Set(名单 ?? [])) 计入.push([类别, 名]);
+  }
   const 未找到: string[] = [];
   let EXP = 0;
   let UP = 0;
   let RP = 0;
   let 有锁定RP = false;
-  for (const 名 of 计入) {
-    const 原文 = 表[名];
+  for (const [类别, 名] of 计入) {
+    const 原文 = 快照.分类奖励 ? 快照.分类奖励[类别]?.[名] : 表[名];
     if (原文 === undefined) { 未找到.push(名); continue; }
     const 数 = (() => {
       try { return parseRewardText(原文); }
@@ -416,7 +396,7 @@ export function 汇总基础奖励(快照: SettlementSnapshot, ai: SettlementGen
  * 星数只数 `难度` **开头连续**的 `★`: 格式由 `dungeonRules.ts` 固定为
  * `${成就档位} · <AI 写的难度描述>`。**不能全串数** —— AI 在描述里再写一个 `★`
  * （如「★★★ 噩梦 · 比 ★ 更难」）就会虚增星数, 而星数直接决定写进存档的 RP 与资格分
- * **以及评价等级**（2026-09-25 起评价由星和判定, 虚增一星就是整个档次）。
+ * 以及评价等级。
  */
 export function 成就星数(快照: SettlementSnapshot, 已达成名: string[]): number[] {
   const 难度表 = new Map((快照.成就清单 ?? []).map(a => [a.名称, a.难度]));
@@ -429,39 +409,37 @@ export function 成就星数(快照: SettlementSnapshot, 已达成名: string[])
   return 星;
 }
 
-/**
- * 评价等级 —— **纯脚本判定**（2026-09-25 改：原先由 AI 判，现按用户定稿改为脚本）。
- *
- * 口径（用户定稿）：按**已达成成就的星数之和**定级，**濒死条件取消**；
- * 击杀 / 天赋试炼 / 职业专属支线一律不参与（用户明确「直接无视」）。
- *
- *   主线未完成 → F（抹杀，不进入结算）
- *   星和 ≥ 15 → S（= 1+2+3+4+5，即 1~5 星全收）
- *   星和 ≥ 10 → A（= 1+2+3+4）
- *   星和 ≥ 5  → B
- *   否则完成支线 ≥ 1 → C
- *   否则（只完成主线） → D
- */
-export function 判定评价等级(
-  星和: number,
-  完成支线数: number,
-  主线完成: boolean,
-): 'S' | 'A' | 'B' | 'C' | 'D' | 'F' {
-  if (!主线完成) return 'F';
-  if (星和 >= 15) return 'S';
-  if (星和 >= 10) return 'A';
-  if (星和 >= 5) return 'B';
-  return 完成支线数 >= 1 ? 'C' : 'D';
-}
-
-/** 评价依据（给玩家看的逐条说明，与 `判定评价等级` 同一口径） */
-export function 评价依据文本(星和: number, 完成支线数: number, 主线完成: boolean): string {
-  if (!主线完成) return '主线任务未完成 → F（抹杀，不进入结算）';
-  const 档 = 星和 >= 15 ? 'S（成就满星 15★）' : 星和 >= 10 ? 'A（成就 ≥10★）' : 星和 >= 5 ? 'B（成就 ≥5★）' : null;
-  if (档) return `已达成成就合计 ${星和}★ → ${档}`;
-  return 完成支线数 >= 1
-    ? `成就 0★、完成支线 ${完成支线数} 条 → C`
-    : `成就 0★、无支线完成（仅主线） → D`;
+/** 通用结算依世界书的先后顺序取首个满足档。 */
+export function 评定通关(快照: SettlementSnapshot, 说明: string) {
+  const 完成 = 快照.主线状态 === '已完成';
+  const 日常 = 说明.includes('【日常结算】');
+  if (!完成 && !日常 && !['失败', '已失败'].includes(快照.主线状态)) {
+    throw new Error('主线尚未完成，且未记录日常收束，暂不能结算');
+  }
+  const 普通 = 快照.支线清单.filter(t => !t.奖励.trim().startsWith(晋升奖励前缀));
+  const 完成支线数 = 普通.filter(t => t.状态 === '已完成').length;
+  const 隐藏 = 快照.隐藏任务清单.filter(t => t.状态 === '已完成').length;
+  const 名单 = 快照.成就清单.filter(t => t.状态 === '已达成').map(t => t.名称);
+  const 星数 = 成就星数(快照, [...new Set(名单)]);
+  const 合计 = Math.min(21, 星数.reduce((sum, n) => sum + n, 0));
+  const 濒死 = Number(/【战绩[^】]*?濒死[：:\s]*(\d+)/.exec(说明)?.[1] ?? 0);
+  const 完美 = 说明.includes('【主线完美】');
+  const 优异 = 说明.includes('【表现优异】');
+  const 损失 = 说明.includes('【重大损失】');
+  let 评价等级: 'S' | 'A' | 'B' | 'C' | 'D' | 'F';
+  if (!完成) 评价等级 = 日常 ? 'D' : 'F';
+  else if (完美 && 完成支线数 === 普通.length && 隐藏 === 快照.隐藏任务清单.length && !濒死 && 合计 >= 15) 评价等级 = 'S';
+  else if (完成支线数 * 2 > 普通.length && (完美 || 优异) && !濒死 && 合计 >= 10) 评价等级 = 'A';
+  else if (濒死 || 损失) 评价等级 = 'D';
+  else if (完成支线数 && 合计 >= 1) 评价等级 = 'B';
+  else 评价等级 = 'C';
+  const 评价依据 = [
+    !完成 ? (日常 ? '日常收束未达标，主线奖励为零' : '主线失败') : 完美 ? '主线完美' : 优异 ? '表现优异' : '主线完成',
+    '普通支线 ' + 完成支线数 + '/' + 普通.length, '隐藏任务 ' + 隐藏 + '/' + 快照.隐藏任务清单.length,
+    '濒死 ' + 濒死 + ' 次', 损失 ? '重大损失' : '无重大损失',
+    '成就 ' + (星数.length > 1 ? 星数.join('+') + '=' : '') + 合计 + '★',
+  ].join(' · ') + ' → ' + 评价等级;
+  return { 评价等级, 评价依据, 完成支线数, 星数 };
 }
 
 /**
@@ -569,9 +547,9 @@ export function assembleSettlementPanel(
   // （称号改由正文 AI 按 prompt 补写）, 于是这两行恒留空（模板本来就写着「无则留空」）;
   // 守卫留着: 它管的是「面板不许出现低级称号」, 与谁提供称号无关。
   const 称号 = (c.评价等级 === 'S' || c.评价等级 === 'A') ? ai.称号 : null;
-  const 现实时间 = c.新现实日期
-    ? `${c.新现实日期} ${快照.当前现实时间}`
-    : `${快照.当前现实时间}（现实日期格式无法识别, 本次未更新现实日期）`;
+  const 现实时间 = [快照.当前现实日期, 快照.当前现实时间].filter(Boolean).join(' ') || '未记录';
+  const 锁 = 快照.场次?.锁;
+  const 滞留 = 锁 && (快照.场次?.跨季 || 锁.周期 !== c.新周期) ? `（本场 S${锁.赛季} C${锁.周期}）` : '';
 
   const L: string[] = [];
   L.push('<Settlement Beautification>');
@@ -581,7 +559,7 @@ export function assembleSettlementPanel(
   L.push(`## 评价倍率: ×${显示数字(c.评价倍率)}`);
   L.push(`## CR态度: ${c.CR态度}`);
   L.push(`## CR奖励倍率: ×${Math.round(c.CR奖励倍率 * 100)}%`);
-  L.push(`## 位阶修正: ×${c.位阶修正}`);
+  L.push(`## 位阶修正: ×${c.位阶修正}（EXP） / 阶位系数 K: ×${c.位阶修正 ** 2}（UP）`);
   L.push(`## 基础EXP汇总: ${c.基础EXP汇总}`);
   L.push(`## 基础UP汇总: ${c.基础UP汇总}`);
   L.push(`## 最终EXP: ${c.最终EXP}`);
@@ -604,22 +582,19 @@ export function assembleSettlementPanel(
   L.push(`## 副本成就未达成: ${未达成}`);
   L.push(`## 隐藏任务公示: ${隐藏公示}`);
   L.push(`## CR变动: ${c.CR变动 === 0 ? '不变' : (c.CR变动 > 0 ? '+' : '') + 显示数字(c.CR变动)}`);
-  L.push(`## 更新后CR: ${显示数字(c.更新后CR)}`);
+  L.push(`## 更新后CR: ${c.更新后CR.toFixed(1)}`);
   L.push(`## 回廊态度: ${c.更新后回廊态度}`);
-  // 模板那一行的三段里, 前两段（副本名 + 评价）模块自己就有; 第三段「一句话史诗总结」现在由
-  // **正文 AI** 连称号一起补写（见 `buildSettlementEnterPrompt`）, 此刻还没有 —— 为空时把整段收掉,
-  // 免得玩家复制到一个悬空的 `· `。
-  L.push(`## 史诗记录: ${快照.副本名称} · ${c.评价等级}${ai.史诗记录 ? ' · ' + ai.史诗记录 : ''}`);
-  L.push(`## 副本周期: ${c.新周期}`);
+  L.push(`## 史诗记录: ${快照.场次?.前缀 ?? ''}${快照.副本名称} · ${c.评价等级}${ai.史诗记录 ? ' · ' + ai.史诗记录 : ''}`);
+  L.push(`## 副本周期: ${c.新周期}${滞留}`);
   L.push(`## 现实时间: ${现实时间}`);
   L.push('</特殊结算奖励>');
   // 规则原文的「结算后流程」一节。模块**不做**这两条流程, 只把选项摆出来由聊天接手;
   // 放在闭合标签之前, 玩家整段复制给聊天时两个选项才会一起被读到。
   L.push('结算后流程（强制二选一, 请在聊天中告知你的选择）:');
-  L.push('1. 进入休息周期（回廊主城停留24小时 + 现实世界回归6天）。');
+  L.push('1. 实际离本，按固定日历进入休息周期，离本时一次性折算本场及滞留时间。');
   L.push('2. 花费UP延长副本滞留（50 UP/天，上不封顶）。');
   L.push('</Settlement Beautification>');
-  return L.join('\n');
+  return L.map(line => line.replace(/[\r\n\u2028\u2029]+/g, ' ')).join('\n');
 }
 
 /** 一条写入：路径相对 `stat_data.契约者`。路径用**数组**, 因为名字可能含「.」（如 J.K.罗琳） */
@@ -687,21 +662,18 @@ export function buildSettlementWrites(
   记(['头部', 'RP_当前'], 快照.当前RP + c.RP);
   记(['职业', 'PEXP_当前'], 快照.当前PEXP + c.PEXP);
 
-  // ── 资格分 / CR / 周期 / 现实日期（规则第十、十一步）──────────────────
-  // 新资格分 = 快照.旧资格分 + 本次, 由 computeSettlement 算好 —— 旧值漏读的后果由入口守卫挡
-  记(['资格分'], c.新资格分);
+  // 首次发奖、已结标记和赛果必须同批写入。跨季迟结只归档旧季得分。
+  if (!快照.场次?.跨季) 记(['资格分'], c.新资格分);
   记(['头部', 'CR'], c.更新后CR);
   记(['头部', '回廊态度'], c.更新后回廊态度);
-  记(['赛季信息', '当前副本周期'], c.新周期);
-  // 格式不认识时 computed 给空串 —— 此时**整条跳过**, 而不是把日期抹成空串（那比不更新更糟）
-  if (c.新现实日期 !== '') 记(['当前时间', '现实日期'], c.新现实日期);
-
-  // ── 副本经历 / 称号：**本模块一个字都不写**（2026-09-25 改）─────────────────
-  // 它们改由**正文 AI** 在结算写入之后完成（`buildSettlementEnterPrompt` 的「你要补写」一节）:
-  // 生成一条 `契约者.副本经历.<副本名>`（`评价等级` + `简要说明`）与一个 `契约者.头部.称号.当前称号`。
-  // 这里不再写, 理由是那两处的内容（称号名与效果、一句话史诗总结）本来就该由叙事那边定,
-  // 而模块只能编 —— 一旦两边都写, 玩家会看到「面板/存档一个称号、正文另一个称号」两份不同源的数,
-  // 正是本模块反复踩过的那个坑。**写入项少了这两条, 不代表可以随手加回来。**
+  if (快照.场次) {
+    const { 说明, 前缀, 经历键 } = 快照.场次;
+    记(['当前副本任务', '主线任务', '说明'], 说明);
+    记(['副本经历', 经历键], {
+      评价等级: c.评价等级,
+      简要说明: `${前缀}${快照.副本名称}结算，资格分+${c.资格分_本次}，CR ${c.更新后CR.toFixed(1)}。`,
+    });
+  }
 
   // ── 队友：位阶修正统一用玩家的, 拿到与玩家**完全相同**的最终 EXP / UP ──
   for (const 成员 of 快照.小队成员) {
@@ -726,14 +698,6 @@ export function buildSettlementWrites(
       : 快照.已有背包;
   if (现有背包 !== undefined) checkExistingDrops(掉落, 现有背包, 快照.已有背包);
   for (const write of dropWrites(掉落, 现有数量)) 记(write.路径, write.值);
-
-  // ── 副本资料清除（规则第十一步）──────────────────────────────────────
-  for (const k of ['其他契约者', '副本角色', '其他契约者名单', '固有角色名单']) 记([k], {});
-  for (const k of ['副本名称', '副本来源', '副本类型', '时间限制']) 记(['当前副本元数据', k], '未生成');
-  记(['当前副本元数据', '基准等级'], 1);
-  for (const k of ['名称', '说明', '奖励']) 记(['当前副本任务', '主线任务', k], '无');
-  记(['当前副本任务', '主线任务', '状态'], '进行中');
-  for (const k of ['支线任务', '世界事件', '隐藏任务', '副本成就']) 记(['当前副本任务', k], {});
 
   return W;
 }

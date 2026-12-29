@@ -44,6 +44,9 @@ export const MEDIA_SOURCES = TAGGED_MEDIA;
  */
 export const REGIONS = TAGGED_REGIONS;
 
+/** 契约者人数 (1d5+3 → 4人 ~ 8人, 14.0 新增) */
+export const CONTRACTOR_COUNTS = ['4人', '5人', '6人', '7人', '8人'] as const;
+
 /** 核心特色标签 (D50), 下标 0 对应骰值 1; 第 41~50 项为日常标签 */
 export const FEATURE_TAGS = [
   '丧尸/生化危机',
@@ -184,6 +187,10 @@ export interface BuildRoll {
   IP热度骰: number;
   /** 时间限制天数; `null` = 该模块被关闭（无时间限制） */
   时间限制天: number | null;
+  /** 契约者人数（1d5+3 → '4人'~'8人', 14.0 新增; 关闭模块时为空串） */
+  契约者人数?: string;
+  契约者人数骰?: number;
+  契约者人数数?: number;
   是新手副本: boolean;
   是日常副本: boolean;
   /** 来源地域（D12，11.1 起两种规则版本都掷）；旧存档记录没有 */
@@ -351,6 +358,12 @@ export function rollBuild(副本周期: number, 阶位: string): { build: BuildR
   const 时间限制天 = 时间骰 + 2;
   records.push({ 标签: '时间限制', 表达式: '1d12+2', 骰值: 时间骰, 映射: 时间限制天 + '天' });
 
+  // ⑨ 契约者人数 (1d5+3 → 4人~8人)
+  const 人数骰 = rollDie(5);
+  const 契约者人数数 = 人数骰 + 3;
+  const 契约者人数 = 契约者人数数 + '人';
+  records.push({ 标签: '契约者人数', 表达式: '1d5+3', 骰值: 人数骰, 映射: 契约者人数 });
+
   return {
     build: {
       副本类型,
@@ -368,6 +381,9 @@ export function rollBuild(副本周期: number, 阶位: string): { build: BuildR
       IP热度,
       IP热度骰: ip骰,
       时间限制天,
+      契约者人数,
+      契约者人数骰: 人数骰,
+      契约者人数数,
       是新手副本,
       是日常副本,
     },
@@ -387,6 +403,7 @@ export interface BuildOverrides {
   核心特色标签?: string;
   队友标签?: string;
   副模块?: string;
+  契约者人数?: string;
 }
 
 /** 从骰表反查序号（1 起）; 值不在表内说明调用方传了表外数据, 直接抛错 */
@@ -450,6 +467,13 @@ export function applyBuildOverrides(
     build.队友标签 = overrides.队友标签;
     build.队友标签骰 = 骰;
     records = markRecordSelfPick(records, '队友标签', 骰, overrides.队友标签);
+  }
+  if (overrides.契约者人数 !== undefined) {
+    const 骰 = indexInTable(CONTRACTOR_COUNTS, overrides.契约者人数, '契约者人数');
+    build.契约者人数 = overrides.契约者人数;
+    build.契约者人数骰 = 骰;
+    build.契约者人数数 = 骰 + 3;
+    records = markRecordSelfPick(records, '契约者人数', 骰, overrides.契约者人数);
   }
 
   // 按（可能被覆盖的）标签骰重算日常调和规则, 与 rollBuild 的判定口径一致

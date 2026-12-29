@@ -58,10 +58,10 @@ const 当前背包 = () => mvu.stat_data.契约者.背包;
 const 单 = (覆盖: Partial<需求单> = {}): 需求单 =>
   需求单Schema.parse({ 名称: '狼牙短剑', 成品类型: '装备', 装备子类: '武器', 品质: '金色', 阶位: 2, ...覆盖 });
 
-const 空待领 = (): 待领取 => ({ deposit: 0, final: 0, items: [], 待领: [] });
+const 空待领 = (): 待领取 => ({ deposit: 0, final: 0, comp: null, items: [], 待领: [] });
 
 const 造单 = (覆盖: Partial<订单> = {}): 订单 => ({
-  id: 'A', poster: '甲', maker: '老狼', spec: 单(), deposit: 300, final: 700,
+  id: 'A', poster: '甲', maker: '老狼', maker_shop: null, spec: 单(), deposit: 300, final: 700,
   status: '已接单', created: 0, updated: 0, ...覆盖,
 });
 
@@ -140,7 +140,7 @@ describe('经济守卫 · 余额不足必须拒绝且零变量变动', () => {
     备好我的({ asPoster: [造单({ status: '已交付', final: 700 })] });
     await s.refresh();
     mvu.stat_data.契约者.经济.UP = 100;
-    expect(await s.confirm('A')).toBe(false);
+    expect(await s.confirm('A', null)).toBe(false);
     expect(当前UP()).toBe(100);
     expect(落档次数).toBe(0);
     expect(mocks.confirmOrder).not.toHaveBeenCalled();
@@ -268,7 +268,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
     备好我的({
       asMaker: [造单({ id: 'A', status: '已接单', deposit: 300, final: 700 })],
       // 汇总数字**故意写错**：Ruling M 起入账只认条目自带的 `金额`，再读 `deposit`/`final` 就是错的
-      claim: { deposit: 99999, final: 99999, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] },
+      claim: { deposit: 99999, final: 99999, comp: null, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] },
     });
     const s = useOrderStore();
     await s.refresh();
@@ -285,7 +285,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
     备好我的({
       claim: {
         deposit: 99999, final: 99999, // 同上：汇总仅供显示，入账按条目金额
-        items: [{ id: 'B', item: 成品 }],
+        comp: null, items: [{ id: 'B', item: 成品 }],
         待领: [
           { id: 'A', 项: '订金', 金额: 300 },
           { id: 'B', 项: '尾款', 金额: 700 },
@@ -316,7 +316,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
     备好我的({
       claim: {
         deposit: 99999, final: 99999, // 汇总故意写错：入账只认条目金额，且只认回执成功的那些
-        items: [{ id: 'B', item: 成品 }],
+        comp: null, items: [{ id: 'B', item: 成品 }],
         待领: [
           { id: 'A', 项: '订金', 金额: 300 },
           { id: 'C', 项: '尾款', 金额: 700 },
@@ -338,7 +338,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
   it('全部回执失败：一次落档都不发生，且不许报「已领取」', async () => {
     mocks.ackOrder.mockRejectedValue(new Error('网络断了'));
     备好我的({
-      claim: { deposit: 0, final: 0, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] },
+      claim: { deposit: 0, final: 0, comp: null, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] },
     });
     const s = useOrderStore();
     await s.refresh();
@@ -356,7 +356,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
     });
     备好我的({
       claim: {
-        deposit: 0, final: 0, items: [],
+        deposit: 0, final: 0, comp: null, items: [],
         待领: [{ id: 'A', 项: '订金', 金额: 300 }, { id: 'B', 项: '尾款', 金额: 700 }],
       },
     });
@@ -375,7 +375,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
     备好我的({
       claim: {
         deposit: 0, final: 0,
-        items: [{ id: 'C', item: 退回的成品 }],
+        comp: null, items: [{ id: 'C', item: 退回的成品 }],
         待领: [{ id: 'C', 项: '尾款', 金额: 0 }], // 同一个位两用：已完成给钱、已取消退物
       },
     });
@@ -390,7 +390,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
 
   it('条目缺少可用金额 → 一个 ACK 都不发（先校验后回执：ACK 一发即算已领，算不出钱就白丢）', async () => {
     备好我的({
-      claim: { deposit: 0, final: 0, items: [], 待领: [{ id: 'A', 项: '订金' } as any] },
+      claim: { deposit: 0, final: 0, comp: null, items: [], 待领: [{ id: 'A', 项: '订金' } as any] },
     });
     const s = useOrderStore();
     await s.refresh();
@@ -405,7 +405,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
     (globalThis as any).Mvu.replaceMvuData = async () => {
       throw new Error('Mvu 写不进去');
     };
-    备好我的({ claim: { deposit: 0, final: 0, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] } });
+    备好我的({ claim: { deposit: 0, final: 0, comp: null, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] } });
     const s = useOrderStore();
     await s.refresh();
     await s.claimAll();
@@ -431,7 +431,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
     备好我的({
       claim: {
         deposit: 0, final: 0,
-        items: [{ id: 'B', item: 成品 }],
+        comp: null, items: [{ id: 'B', item: 成品 }],
         待领: [
           { id: 'A', 项: '订金', 金额: 300 },   // first=false：另一页已入过账
           { id: 'B', 项: '成品', 金额: 0 },     // first=false：另一页已入过包
@@ -457,7 +457,7 @@ describe('claimAll · 照待领清单逐条 ACK（Ruling L）+ 先回执后入�
       return { deleted: false, first: true };
     });
     mvu.stat_data.契约者.背包 = { 精铁: { 名称: '精铁', 数量: 1 } };
-    备好我的({ claim: { deposit: 0, final: 0, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] } });
+    备好我的({ claim: { deposit: 0, final: 0, comp: null, items: [], 待领: [{ id: 'A', 项: '订金', 金额: 300 }] } });
     const s = useOrderStore();
     await s.refresh();
     await s.claimAll();

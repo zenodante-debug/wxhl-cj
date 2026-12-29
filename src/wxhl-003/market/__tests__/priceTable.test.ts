@@ -45,12 +45,19 @@ const 撕裂指套 = {
 };
 
 describe('parseQuality · 品质归一', () => {
-  it('标准写法', () => {
-    expect(parseQuality('蓝色')?.quality).toBe('蓝色');
+  it('标准写法（全 9 档品质）', () => {
     expect(parseQuality('白')?.quality).toBe('白色');
+    expect(parseQuality('绿色')?.quality).toBe('绿色');
+    expect(parseQuality('红封')?.quality).toBe('红封');
+    expect(parseQuality('红色封印')?.quality).toBe('红封');
+    expect(parseQuality('蓝色')?.quality).toBe('蓝色');
     expect(parseQuality('金色')?.quality).toBe('金色');
     expect(parseQuality('紫色')?.quality).toBe('紫色');
     expect(parseQuality('银色')?.quality).toBe('银色');
+    expect(parseQuality('红解')?.quality).toBe('红解');
+    expect(parseQuality('红色解封')?.quality).toBe('红解');
+    expect(parseQuality('红色')?.quality).toBe('红解');
+    expect(parseQuality('黑色')?.quality).toBe('黑色');
   });
   it('灰色封印(原品质) 解包', () => {
     const g = parseQuality('灰色封印(紫色)');
@@ -92,8 +99,10 @@ describe('parseCategory · 类型→武器/防具/饰品', () => {
     expect(parseCategory({ 名称: '测试', 类型: '头部_轻装' })).toBe('防具');
     expect(parseCategory({ 名称: '测试', 类型: '下装_重装' })).toBe('防具');
   });
-  it('无类型时按数值信号兜底', () => {
+  it('无类型时按数值信号兜底（含科技枪械伤害骰 0）', () => {
     expect(parseCategory({ 名称: '测试', 伤害骰: '2d6' })).toBe('武器');
+    expect(parseCategory({ 名称: '突击步枪', 伤害骰: 0 })).toBe('武器');
+    expect(hasEquipMarkers({ 名称: '突击步枪', 伤害骰: 0 })).toBe(true);
     expect(parseCategory({ 名称: '测试', 装备防御: 3, 装备闪避: -1 })).toBe('防具');
     expect(parseCategory({ 名称: '测试', 主属性: 'AGI', 主属性加成: 1 })).toBe('饰品');
   });
@@ -139,109 +148,119 @@ describe('classify · 装备/道具分类（真实存档回归）', () => {
   });
 });
 
-describe('refRange · 一阶基准×阶位²', () => {
-  it('蓝·武器·二阶 = [100,200]×4', () => {
-    expect(refRange('蓝色', '武器', '二阶')).toEqual({ min: 400, max: 800 });
+describe('refRange · UID 377667 一阶基准×阶位²', () => {
+  it('蓝·武器·二阶 = [400,800]×4', () => {
+    expect(refRange('蓝色', '武器', '二阶')).toEqual({ min: 1600, max: 3200 });
   });
-  it('紫·饰品·三阶 = [1200,2500]×9', () => {
-    expect(refRange('紫色', '饰品', '三阶')).toEqual({ min: 10800, max: 22500 });
+  it('紫·饰品·三阶 = [5000,10000]×9', () => {
+    expect(refRange('紫色', '饰品', '三阶')).toEqual({ min: 45000, max: 90000 });
+  });
+  it('绿/红封/红解/黑 一阶武器基准对齐 UID 377667', () => {
+    expect(refRange('绿色', '武器', '一阶')).toEqual({ min: 100, max: 200 });
+    expect(refRange('红封', '武器', '一阶')).toEqual({ min: 300, max: 500 });
+    expect(refRange('红解', '武器', '一阶')).toEqual({ min: 6000, max: 12000 });
+    expect(refRange('黑色', '武器', '一阶')).toEqual({ min: 6600, max: 15600 });
   });
 });
 
 describe('checkPrice · equip（允许区间 = 参考价 50% ~ 200%）', () => {
   const 蓝武器二阶 = { 名称: '制式长刀', 品质: '蓝色', 类型: '武器', 阶位: '二阶', 数量: 1 };
-  it('蓝武二阶：参考 [400,800] → 允许 [200,1600]', () => {
-    expect(checkPrice('equip', 蓝武器二阶, '一阶', 200).ok).toBe(true);
-    expect(checkPrice('equip', 蓝武器二阶, '一阶', 1600).ok).toBe(true);
-    expect(checkPrice('equip', 蓝武器二阶, '一阶', 199).ok).toBe(false);
-    expect(checkPrice('equip', 蓝武器二阶, '一阶', 1601).ok).toBe(false);
+  it('蓝武二阶：参考 [1600,3200] → 允许 [800,6400]', () => {
+    expect(checkPrice('equip', 蓝武器二阶, '一阶', 800).ok).toBe(true);
+    expect(checkPrice('equip', 蓝武器二阶, '一阶', 6400).ok).toBe(true);
+    expect(checkPrice('equip', 蓝武器二阶, '一阶', 799).ok).toBe(false);
+    expect(checkPrice('equip', 蓝武器二阶, '一阶', 6401).ok).toBe(false);
   });
 
-  it('金防具一阶：参考 [250,600] → 允许 [125,1200]（品质溢价表已作废，统一 ×2）', () => {
+  it('金防具一阶：参考 [1000,2000] → 允许 [500,4000]', () => {
     const 金防具 = { 名称: '秘银胸甲', 品质: '金色', 类型: '防具', 阶位: '一阶' };
-    expect(checkPrice('equip', 金防具, '一阶', 125).ok).toBe(true);
-    expect(checkPrice('equip', 金防具, '一阶', 1200).ok).toBe(true);
-    expect(checkPrice('equip', 金防具, '一阶', 124).ok).toBe(false);
-    expect(checkPrice('equip', 金防具, '一阶', 1201).ok).toBe(false);
+    expect(checkPrice('equip', 金防具, '一阶', 500).ok).toBe(true);
+    expect(checkPrice('equip', 金防具, '一阶', 4000).ok).toBe(true);
+    expect(checkPrice('equip', 金防具, '一阶', 499).ok).toBe(false);
+    expect(checkPrice('equip', 金防具, '一阶', 4001).ok).toBe(false);
   });
 
-  it('紫饰品三阶：参考 [10800,22500] → 允许 [5400,45000]', () => {
+  it('紫饰品三阶：参考 [45000,90000] → 允许 [22500,180000]', () => {
     const 紫饰品 = { 名称: '龙血吊坠', 品质: '紫色', 类型: '饰品', 阶位: '三阶' };
-    expect(checkPrice('equip', 紫饰品, '一阶', 5400).ok).toBe(true);
-    expect(checkPrice('equip', 紫饰品, '一阶', 45000).ok).toBe(true);
-    expect(checkPrice('equip', 紫饰品, '一阶', 5399).ok).toBe(false);
-    expect(checkPrice('equip', 紫饰品, '一阶', 45001).ok).toBe(false);
+    expect(checkPrice('equip', 紫饰品, '一阶', 22500).ok).toBe(true);
+    expect(checkPrice('equip', 紫饰品, '一阶', 180000).ok).toBe(true);
+    expect(checkPrice('equip', 紫饰品, '一阶', 22499).ok).toBe(false);
+    expect(checkPrice('equip', 紫饰品, '一阶', 180001).ok).toBe(false);
   });
 
-  it('白装仍拒绝上架（回廊不收录）', () => {
+  it('白装仍拒绝上架（回廊不收录）；绿装/红封/红解/黑装可上架', () => {
     expect(checkPrice('equip', { 名称: '铁剑', 品质: '白色', 类型: '武器', 阶位: '一阶' }, '一阶', 50).ok).toBe(false);
+    expect(checkPrice('equip', { 名称: '精铁剑', 品质: '绿色', 类型: '武器', 阶位: '一阶' }, '一阶', 50).ok).toBe(true);
+    expect(checkPrice('equip', { 名称: '血剑', 品质: '红封', 类型: '武器', 阶位: '一阶' }, '一阶', 150).ok).toBe(true);
+    expect(checkPrice('equip', { 名称: '血剑解', 品质: '红解', 类型: '武器', 阶位: '一阶' }, '一阶', 3000).ok).toBe(true);
+    expect(checkPrice('equip', { 名称: '畸变刃', 品质: '黑色', 类型: '武器', 阶位: '一阶' }, '一阶', 3300).ok).toBe(true);
+    expect(checkPrice('equip', { 名称: '畸变刃', 品质: '黑色', 类型: '武器', 阶位: '一阶' }, '一阶', 3299).ok).toBe(false);
   });
 
-  // ———— 银色 2026-09-23 放开售卖准入：基准价 = 同表紫色 × 10 ————
-  it('银武器一阶：参考 [15000,30000] → 允许 [7500,60000]', () => {
+  // ———— UID 377667：紫/银/红解同档定价 ————
+  it('银武器一阶：同紫 [6000,12000] → 允许 [3000,24000]', () => {
     const 银武 = { 名称: '圣剑', 品质: '银色', 类型: '武器', 阶位: '一阶' };
-    expect(checkPrice('equip', 银武, '一阶', 7500).ok).toBe(true);
-    expect(checkPrice('equip', 银武, '一阶', 60000).ok).toBe(true);
-    expect(checkPrice('equip', 银武, '一阶', 7499).ok).toBe(false);
-    expect(checkPrice('equip', 银武, '一阶', 60001).ok).toBe(false);
+    expect(checkPrice('equip', 银武, '一阶', 3000).ok).toBe(true);
+    expect(checkPrice('equip', 银武, '一阶', 24000).ok).toBe(true);
+    expect(checkPrice('equip', 银武, '一阶', 2999).ok).toBe(false);
+    expect(checkPrice('equip', 银武, '一阶', 24001).ok).toBe(false);
   });
 
-  it('银防具 / 银饰品各按自己那张表 ×10', () => {
+  it('银防具 [2000,16000] / 银饰品 [2500,20000]（对齐 UID 377667 紫档）', () => {
     const 银防 = { 名称: '圣铠', 品质: '银色', 类型: '防具', 阶位: '一阶' };
-    expect(checkPrice('equip', 银防, '一阶', 5000).ok).toBe(true); // 10000×50%
-    expect(checkPrice('equip', 银防, '一阶', 40000).ok).toBe(true); // 20000×200%
+    expect(checkPrice('equip', 银防, '一阶', 2000).ok).toBe(true);
+    expect(checkPrice('equip', 银防, '一阶', 16000).ok).toBe(true);
     const 银饰 = { 名称: '圣环', 品质: '银色', 类型: '饰品', 阶位: '一阶' };
-    expect(checkPrice('equip', 银饰, '一阶', 6000).ok).toBe(true); // 12000×50%
-    expect(checkPrice('equip', 银饰, '一阶', 50000).ok).toBe(true); // 25000×200%
+    expect(checkPrice('equip', 银饰, '一阶', 2500).ok).toBe(true);
+    expect(checkPrice('equip', 银饰, '一阶', 20000).ok).toBe(true);
   });
 
-  it('银武器五阶：参考 ×25 → 允许 [187500, 1500000]', () => {
+  it('银武器五阶：参考 ×25 → 允许 [75000, 600000]', () => {
     const 银武五 = { 名称: '圣剑', 品质: '银色', 类型: '武器', 阶位: '五阶' };
-    expect(checkPrice('equip', 银武五, '五阶', 187500).ok).toBe(true);
-    expect(checkPrice('equip', 银武五, '五阶', 1500000).ok).toBe(true);
-    expect(checkPrice('equip', 银武五, '五阶', 187499).ok).toBe(false);
-    expect(checkPrice('equip', 银武五, '五阶', 1500001).ok).toBe(false);
+    expect(checkPrice('equip', 银武五, '五阶', 75000).ok).toBe(true);
+    expect(checkPrice('equip', 银武五, '五阶', 600000).ok).toBe(true);
+    expect(checkPrice('equip', 银武五, '五阶', 74999).ok).toBe(false);
+    expect(checkPrice('equip', 银武五, '五阶', 600001).ok).toBe(false);
   });
 
-  it('银色道具走武器表 → 与银武器同价 [7500,60000]', () => {
+  it('银色道具走武器表 → 与银武器同价 [3000,24000]', () => {
     const 银道具 = { 名称: '圣水', 品质: '银色', 阶位: '一阶', 数量: 1 };
-    expect(checkPrice('goods', 银道具, '一阶', 7500).ok).toBe(true);
-    expect(checkPrice('goods', 银道具, '一阶', 60000).ok).toBe(true);
-    expect(checkPrice('goods', 银道具, '一阶', 7499).ok).toBe(false);
-    expect(checkPrice('goods', 银道具, '一阶', 60001).ok).toBe(false);
+    expect(checkPrice('goods', 银道具, '一阶', 3000).ok).toBe(true);
+    expect(checkPrice('goods', 银道具, '一阶', 24000).ok).toBe(true);
+    expect(checkPrice('goods', 银道具, '一阶', 2999).ok).toBe(false);
+    expect(checkPrice('goods', 银道具, '一阶', 24001).ok).toBe(false);
   });
 
-  it('银色比紫色贵 10 倍：同一价位在紫装合法、银装反而过低', () => {
+  it('黑装比紫装高 1.1~1.3 倍：紫装下限 3000 对黑装过低', () => {
     const 紫武 = { 名称: '龙牙', 品质: '紫色', 类型: '武器', 阶位: '一阶' };
-    const 银武 = { 名称: '圣剑', 品质: '银色', 类型: '武器', 阶位: '一阶' };
+    const 黑武 = { 名称: '畸变刃', 品质: '黑色', 类型: '武器', 阶位: '一阶' };
     expect(checkPrice('equip', 紫武, '一阶', 3000).ok).toBe(true);
-    expect(checkPrice('equip', 银武, '一阶', 7500).ok).toBe(true); // 银装下限
-    expect(checkPrice('equip', 银武, '一阶', 3000).ok).toBe(false); // 紫装价买不到银装
+    expect(checkPrice('equip', 黑武, '一阶', 3300).ok).toBe(true);
+    expect(checkPrice('equip', 黑武, '一阶', 3000).ok).toBe(false);
   });
 
-  it('物品缺阶位时按卖家阶位算（蓝武 三阶卖家 → [450,3600]）', () => {
+  it('物品缺阶位时按卖家阶位算（蓝武 三阶卖家 → [1800,14400]）', () => {
     const 无阶蓝武 = { 名称: '制式长刀', 品质: '蓝色', 类型: '武器' };
-    expect(checkPrice('equip', 无阶蓝武, '三阶', 450).ok).toBe(true);
-    expect(checkPrice('equip', 无阶蓝武, '三阶', 3600).ok).toBe(true);
-    expect(checkPrice('equip', 无阶蓝武, '三阶', 449).ok).toBe(false);
-    expect(checkPrice('equip', 无阶蓝武, '三阶', 3601).ok).toBe(false);
+    expect(checkPrice('equip', 无阶蓝武, '三阶', 1800).ok).toBe(true);
+    expect(checkPrice('equip', 无阶蓝武, '三阶', 14400).ok).toBe(true);
+    expect(checkPrice('equip', 无阶蓝武, '三阶', 1799).ok).toBe(false);
+    expect(checkPrice('equip', 无阶蓝武, '三阶', 14401).ok).toBe(false);
   });
 
-  it('真实存档回归：夜翼披风（蓝·防具·一阶）参考 [50,150] → 允许 [25,300]', () => {
-    expect(checkPrice('equip', 夜翼披风, '一阶', 25).ok).toBe(true);
-    expect(checkPrice('equip', 夜翼披风, '一阶', 300).ok).toBe(true);
-    expect(checkPrice('equip', 夜翼披风, '一阶', 24).ok).toBe(false);
-    expect(checkPrice('equip', 夜翼披风, '一阶', 301).ok).toBe(false);
+  it('真实存档回归：夜翼披风（蓝·防具·一阶）参考 [250,600] → 允许 [125,1200]', () => {
+    expect(checkPrice('equip', 夜翼披风, '一阶', 125).ok).toBe(true);
+    expect(checkPrice('equip', 夜翼披风, '一阶', 1200).ok).toBe(true);
+    expect(checkPrice('equip', 夜翼披风, '一阶', 124).ok).toBe(false);
+    expect(checkPrice('equip', 夜翼披风, '一阶', 1201).ok).toBe(false);
   });
 });
 
 describe('checkPrice · goods（与武器同表，必须填写品质）', () => {
-  it('蓝品质道具一阶：参考武器蓝 [100,200] → 允许 [50,400]（15 UP 乱卖被拦）', () => {
-    expect(checkPrice('goods', 圣水凝晶, '一阶', 50).ok).toBe(true);
-    expect(checkPrice('goods', 圣水凝晶, '一阶', 400).ok).toBe(true);
-    expect(checkPrice('goods', 圣水凝晶, '一阶', 49).ok).toBe(false);
-    expect(checkPrice('goods', 圣水凝晶, '一阶', 401).ok).toBe(false);
-    // 旧规则下 15 UP 能挂，现在不行——这正是"强力道具几十 UP 扰乱市场"的修法
+  it('蓝品质道具一阶：参考武器蓝 [400,800] → 允许 [200,1600]', () => {
+    expect(checkPrice('goods', 圣水凝晶, '一阶', 200).ok).toBe(true);
+    expect(checkPrice('goods', 圣水凝晶, '一阶', 1600).ok).toBe(true);
+    expect(checkPrice('goods', 圣水凝晶, '一阶', 199).ok).toBe(false);
+    expect(checkPrice('goods', 圣水凝晶, '一阶', 1601).ok).toBe(false);
     expect(checkPrice('goods', 圣水凝晶, '一阶', 15).ok).toBe(false);
   });
 
@@ -261,17 +280,17 @@ describe('checkPrice · goods（与武器同表，必须填写品质）', () => 
   });
 
   it('道具自带阶位时按物品阶位算；无阶位按卖家阶位', () => {
-    expect(checkPrice('goods', 圣水凝晶, '五阶', 400).ok).toBe(true); // 物品一阶封顶 400
-    expect(checkPrice('goods', 圣水凝晶, '五阶', 401).ok).toBe(false);
+    expect(checkPrice('goods', 圣水凝晶, '五阶', 1600).ok).toBe(true); // 物品一阶封顶 1600
+    expect(checkPrice('goods', 圣水凝晶, '五阶', 1601).ok).toBe(false);
     const 五阶道具 = { 名称: 'x', 品质: '蓝色', 数量: 1, 阶位: '五阶' };
-    expect(checkPrice('goods', 五阶道具, '一阶', 5000).ok).toBe(true); // [100,200]×25 → [1250,10000]
-    expect(checkPrice('goods', 五阶道具, '一阶', 1249).ok).toBe(false);
+    expect(checkPrice('goods', 五阶道具, '一阶', 5000).ok).toBe(true); // [400,800]×25 → [5000,40000]
+    expect(checkPrice('goods', 五阶道具, '一阶', 4999).ok).toBe(false);
   });
 
   it('数量与价格防刷（上限 999）', () => {
-    expect(checkPrice('goods', { ...圣水凝晶, 数量: 1000 }, '一阶', 100).ok).toBe(false);
-    expect(checkPrice('goods', { ...圣水凝晶, 数量: 999 }, '一阶', 100).ok).toBe(true);
-    expect(checkPrice('goods', { ...圣水凝晶, 数量: 0 }, '一阶', 100).ok).toBe(false);
+    expect(checkPrice('goods', { ...圣水凝晶, 数量: 1000 }, '一阶', 300).ok).toBe(false);
+    expect(checkPrice('goods', { ...圣水凝晶, 数量: 999 }, '一阶', 300).ok).toBe(true);
+    expect(checkPrice('goods', { ...圣水凝晶, 数量: 0 }, '一阶', 300).ok).toBe(false);
     expect(checkPrice('goods', { ...圣水凝晶 }, '一阶', -1).ok).toBe(false);
   });
 });

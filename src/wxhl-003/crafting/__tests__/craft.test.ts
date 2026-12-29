@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { Q_ORDER } from '../equipTables';
 import type { Bag } from '../../market/settle';
 import { STANDARD_GOODS_RECIPES, TEMPLATE_RECIPES, 配方Schema, type 配方 } from '../recipes';
-import { autoPick, computeDC, executeCraft, fluctuate, judgeRoll, validateCraft, 难度分档, type CraftInput, type 难度档位 } from '../craft';
+import { autoPick, computeDC, executeCraft, fluctuate, judgeRoll, validateCraft, 难度分档, type CraftInput } from '../craft';
 
 const 锻造武器白 = TEMPLATE_RECIPES.find(r => r.名称 === '锻造·武器（白色）')!;
-const 锻造武器蓝 = TEMPLATE_RECIPES.find(r => r.名称 === '锻造·武器（蓝色）')!;
+const 锻造武器绿 = TEMPLATE_RECIPES.find(r => r.名称 === '锻造·武器（绿色）')!;
 const 治疗药剂 = STANDARD_GOODS_RECIPES.find(r => r.名称 === '基础治疗药剂')!;
 
 function makeInput(patch: Partial<CraftInput> = {}): CraftInput {
@@ -17,7 +18,7 @@ function makeInput(patch: Partial<CraftInput> = {}): CraftInput {
     核心材料: [{ 物品名: '精铁', 数量: 2 }],
     辅料: [{ 物品名: '兽骨', 数量: 3 }],
     缺图纸: false,
-    图纸持有: false,
+    图纸持有: true,
     越阶材料: false,
     劣质材料: false,
     设施: { 修正: 0, 仅白色: false, 标签: '回廊主城设施' },
@@ -39,15 +40,30 @@ const bag: Bag = {
   月光草: { 名称: '月光草', 描述: '', 数量: 9 },
 };
 
-describe('computeDC · 世界书公式', () => {
-  it('白一阶无修正 = 10', () => {
-    expect(computeDC('白色', 1, []).最终).toBe(10);
+it('图纸原重与规格独立，盾按CON给防，纯魔法武器按PER生成', () => {
+  const build = (子类型: string, 原重?:number) => executeCraft(makeInput({
+    子类型, 配方: { ...锻造武器白, 原重 },
+  }), 20, () => .5).新增[0];
+  expect(build('中型盾牌')).toMatchObject({ 主属性:'CON', 伤害骰:'无', 倍率:0, 装备防御:6, 负重:15 });
+  expect(build('中型魔法',0)).toMatchObject({主属性:'PER', 伤害骰:'2d6', 倍率:1, 负重:0});
+  expect(build('微型近战',999)).toMatchObject({伤害骰:'1d6', 倍率:.6, 负重:999});
+});
+
+describe('computeDC · UID 93', () => {
+  it.each([
+    [1, [16, 20, 28, 35, 43]],
+    [2, [64, 80, 112, 140, 172]],
+    [3, [192, 240, 336, 420, 516]],
+    [4, [448, 560, 784, 980, 1204]],
+    [5, [880, 1100, 1540, 1925, 2365]],
+  ] as const)('%i阶五档', (tier, expected) => {
+    expect(Q_ORDER.map(q => computeDC(q, tier).最终)).toEqual(expected);
   });
-  it('金三阶 = floor(20×(1+2/1.4)) = 48', () => {
-    expect(computeDC('金色', 3, []).最终).toBe(48);
-  });
-  it('蓝二阶缺图纸+5 = floor(20×(1+1/1.4)) = 34', () => {
-    expect(computeDC('蓝色', 2, [{ 项: '缺图纸', 值: 5 }]).最终).toBe(34);
+  it('默认目标阶位，显式玩家系数优先，正值减 DC，最低 1', () => {
+    expect(computeDC('蓝色', 2, [{ 项: '缺图纸', 值: -5 }]).最终).toBe(122);
+    expect(computeDC('蓝色', 2, [{ 项: '顶级工坊', 值: 3 }, { 项: '劣质', 值: -3 }, { 项: '越阶', 值: 2 }], 4).最终).toBe(98);
+    expect(computeDC('白色', 1, [{ 项: '顶级工坊', 值: 3 }], 5).最终).toBe(1);
+    expect(() => computeDC('金色', 6)).toThrow();
   });
 });
 
@@ -56,42 +72,28 @@ describe('judgeRoll · 五档判定', () => {
     expect(judgeRoll(1, 99, 10)).toBe('大失败');
     expect(judgeRoll(20, 5, 30)).toBe('杰作');
   });
-  it('总值分档：<DC 失败 / DC~DC+5 成功 / DC+5~DC+10 精制', () => {
-    expect(judgeRoll(5, 9, 10)).toBe('失败');
+  it('精制临界点为 DC 的 110%', () => {
+    expect(judgeRoll(5, 9.99, 10)).toBe('失败');
     expect(judgeRoll(5, 10, 10)).toBe('成功');
-    expect(judgeRoll(5, 14, 10)).toBe('成功');
-    expect(judgeRoll(5, 15, 10)).toBe('精制');
+    expect(judgeRoll(5, 10.999, 10)).toBe('成功');
+    expect(judgeRoll(5, 11, 10)).toBe('精制');
+    expect(judgeRoll(5, 38.5, 35)).toBe('精制');
   });
 });
 
-describe('难度分档 · 开工前的难度明示（与 judgeRoll 逐点一致）', () => {
-  it('表驱动：档位与「成功所需最小 d20」都对得上', () => {
-    // [检定值上限, DC, 期望档, 期望需骰]
-    const 表: [number, number, 难度档位['档'], number][] = [
-      [80, 30, '必成', 2], // 上限远超 DC：d20=2 就够
-      [48, 30, '必成', 2], // 必成档的下边界：需骰 = 2（DC = 上限 − 18）
-      [47, 30, '靠骰运', 3], // 再低一点就必须掷 3+
-      [50, 48, '靠骰运', 18], // 高档位长区间
-      [31, 30, '靠骰运', 19], // 靠骰运档的上边界：需骰 = 19
-      [30, 30, '仅自然20', 21], // 上限 = DC：2..19 全失败
-      [28, 30, '仅自然20', 21], // 上限 < DC：终审举的「花 UP 买图纸却发现做不出来」场景
-      [20, 48, '仅自然20', 21],
-    ];
-    for (const [上限, dc, 档, 需骰] of 表) {
-      expect(难度分档(上限, dc)).toEqual({ 档, 需骰 });
-      // 引擎侧逐点校验：需骰 就是 2..19 里第一个不出「失败」的骰面（d20 的检定值 = d20 + 上限 − 20）
-      let 实 = 21;
-      for (let d = 2; d <= 19; d++) {
-        if (judgeRoll(d, d + 上限 - 20, dc) !== '失败') {
-          实 = d;
-          break;
-        }
+describe('难度分档', () => {
+  it('逐点对照二十面，包括自然骰与整点边界', () => {
+    for (const base of [1, 21, 38, 70, 280, 880]) {
+      for (const dc of [1, 16, 21, 22, 55, 56, 70, 192, 2365]) {
+        const rolls = Array.from({ length: 20 }, (_, i) => i + 1).filter(d => {
+          // 用整数比较，以免 (1/19 + 0.5) × 38 落到 21 的下方。
+          return d === 20 || (d > 1 && (2 * (d - 1) + 19) * base >= dc * 38);
+        });
+        const 需骰 = rolls[0];
+        expect(难度分档(base, dc)).toEqual({
+          档: 需骰 === 2 ? '必成' : 需骰 === 20 ? '仅自然20' : '靠骰运', 需骰, 成功率: rolls.length * 5,
+        });
       }
-      expect(实).toBe(需骰);
-      // 自然 20 恒杰作：再难的图纸也留一口气（所以「仅自然20」不等于做不出来）
-      expect(judgeRoll(20, 20 + 上限 - 20, dc)).toBe('杰作');
-      // 自然 1 恒大失败：连「必成」档也不是稳成，文案与配色都不许写成「必成无风险」
-      expect(judgeRoll(1, 1 + 上限 - 20, dc)).toBe('大失败');
     }
   });
 });
@@ -150,6 +152,7 @@ describe('validateCraft · 前置校验', () => {
     const 金配方 = { ...锻造武器白, 品质: '金色' as const, 名称: '锻造·武器（金色）' };
     const 就绪 = makeInput({
       配方: 金配方,
+      核心材料: [{ 物品名: '精铁', 数量: 2, 品质: '金色', 阶位: 1 }],
       图纸持有: true,
       制作者: { ...makeInput().制作者, 职业名: '锻造师', 技能: { 分类: '高级', 阶位: 3, 等级: 3 } },
     });
@@ -166,13 +169,13 @@ describe('validateCraft · 前置校验', () => {
     no.制作者.技能 = undefined;
     expect(validateCraft(no, bag)[0]).toContain('锻造');
   });
-  it('技能等级不足做蓝色', () => {
-    const input = makeInput({ 配方: 锻造武器蓝 });
+  it('技能等级不足做绿色', () => {
+    const input = makeInput({ 配方: 锻造武器绿 });
     input.制作者.技能 = { 分类: '基础', 阶位: 3, 等级: 1 };
     expect(validateCraft(input, bag)[0]).toContain('Lv');
   });
   it('野外仅可做白色', () => {
-    const input = makeInput({ 配方: 锻造武器蓝, 设施: { 修正: 3, 仅白色: true, 标签: '野外简陋环境' } });
+    const input = makeInput({ 配方: 锻造武器绿, 设施: { 修正: -3, 仅白色: true, 标签: '野外简陋环境' } });
     expect(validateCraft(input, bag)[0]).toContain('白色');
   });
   it('材料不足', () => {
@@ -185,9 +188,11 @@ describe('validateCraft · 前置校验', () => {
 
 describe('executeCraft · 制作执行', () => {
   it('成功：扣全部材料，产出精铁短剑（波动数值）', () => {
-    const out = executeCraft(makeInput(), 3, () => 0.5); // 3+8+3=14，DC10 ≤ 14 < 15
+    const i = makeInput();
+    i.制作者.阶位上限 = 1;
+    const out = executeCraft(i, 6, () => 0.5);
     expect(out.结果).toBe('成功');
-    expect(out.检定值).toBe(3 + 8 + 3);
+    expect(out.检定值).toBeCloseTo((5 / 19 + 0.5) * (10 + 8 + 3));
     expect(out.扣减).toEqual([
       { 物品名: '精铁', 数量: 2 },
       { 物品名: '兽骨', 数量: 3 },
@@ -201,20 +206,20 @@ describe('executeCraft · 制作执行', () => {
     expect(out.HP伤害).toBe(0);
   });
   it('精制：数值取满值', () => {
-    const out = executeCraft(makeInput(), 15, () => 0.5); // 15+8+3=26 ≥ DC+5
+    const out = executeCraft(makeInput(), 15, () => 0.5);
     expect(out.结果).toBe('精制');
     expect((out.新增[0] as any).主属性加成).toBe(1);
   });
-  it('杰作：品质升档（白→蓝，骰面 d6→d8），署名刻印', () => {
+  it('杰作：满值署名，不越过品质门槛', () => {
     const out = executeCraft(makeInput(), 20, () => 0.5);
     expect(out.结果).toBe('杰作');
     const p = out.新增[0] as any;
-    expect(p.品质).toBe('蓝色');
-    expect(p.伤害骰).toBe('2d8');
+    expect(p.品质).toBe('白色');
+    expect(p.伤害骰).toBe('2d6');
     expect(p.描述).toContain('老狼');
   });
   it('野外设施下杰作不升档：保持白色，仍取满值+署名刻印', () => {
-    const out = executeCraft(makeInput({ 设施: { 修正: 3, 仅白色: true, 标签: '野外简陋环境' } }), 20, () => 0.5);
+    const out = executeCraft(makeInput({ 设施: { 修正: -3, 仅白色: true, 标签: '野外简陋环境' } }), 20, () => 0.5);
     expect(out.结果).toBe('杰作');
     const p = out.新增[0] as any;
     expect(p.品质).toBe('白色');
@@ -222,11 +227,11 @@ describe('executeCraft · 制作执行', () => {
     expect(p.描述).toContain('署名');
     expect(p.描述).toContain('老狼');
   });
-  it('失败：核心损毁50%（向上取整），辅料保留，产出灰色废料', () => {
-    const out = executeCraft(makeInput({ 配方: 锻造武器蓝 }), 2, () => 0.5); // 2+8+3=13 < DC15
+  it('失败：核心损毁50%（向上取整），辅料保留，产出白色废料', () => {
+    const out = executeCraft(makeInput({ 配方: 锻造武器绿, 阶位: 2 }), 2, () => 0.5);
     expect(out.结果).toBe('失败');
     expect(out.扣减).toEqual([{ 物品名: '精铁', 数量: 1 }]);
-    expect((out.新增[0] as any).名称).toBe('灰色废料');
+    expect((out.新增[0] as any).名称).toBe('白色废料');
   });
   it('大失败：材料全毁，HP伤害=阶位×10', () => {
     const out = executeCraft(makeInput(), 1, () => 0.5);
@@ -246,7 +251,7 @@ describe('executeCraft · 制作执行', () => {
       核心材料: [{ 物品名: '月光草', 数量: 6 }],
       辅料: [],
     });
-    const out = executeCraft(input, 12, () => 0.99); // 12+7+3=22 精制
+    const out = executeCraft(input, 12, () => 0.99);
     expect(out.结果).toBe('精制');
     const p = out.新增[0] as any;
     expect(p.名称).toBe('基础治疗药剂');
@@ -258,7 +263,7 @@ describe('executeCraft · 制作执行', () => {
 
 // ================================================================
 // v2：金/紫绘制 —— 图纸校验 / 缺图纸降档 / 效果落装
-// 数值口径：金三阶 DC = floor(20×(1+2/1.4)) = 48；缺图纸再 +5 = floor(25×(1+2/1.4)) = 60
+// 三阶金色 DC 420，五阶匠人缺图纸时 DC 475。
 // ================================================================
 const 金配方: 配方 = {
   名称: '狼王牙刃', 来源: '图纸', 行业: '锻造', 成品类型: '装备', 装备子类: '武器',
@@ -273,14 +278,10 @@ const 金配方: 配方 = {
   参照模板: '', 道具类型: '其他', 道具固定值: 0, 关联属性: 'PER', 设计要求: '',
 };
 
-/** 金三阶 DC=48（缺图纸 60）——检定值 = d20 + 行业属性 + 技能等级，制作者须有够得着门槛的属性。
- *  这里给 STR 45（而非 makeInput 的 8）是**有意的**：世界书公式 floor[(基础DC+修正)×(1+(阶位-1)/1.4)]
- *  下金/紫高位 DC 远高于常规属性+技能所能达到的范围（8+3+20=31 < 48 恒失败），高门槛是设计本意；
- *  测试用超高属性隔离「图纸持有 / 缺图纸降档」这条逻辑本身，不是笔误。 */
-function 金输入(图纸持有: boolean, 技能等级 = 1, 职业名 = '锻造师'): CraftInput {
+function 金输入(图纸持有: boolean, 技能等级 = 3, 职业名 = '锻造师'): CraftInput {
   return makeInput({
     配方: 金配方, 阶位: 3, 子类型: '短剑',
-    核心材料: [{ 物品名: '精铁', 数量: 2 }], 辅料: [],
+    核心材料: [{ 物品名: '精铁', 数量: 2, 品质: '紫色' }], 辅料: [],
     图纸持有,
     制作者: {
       ...makeInput().制作者,
@@ -300,39 +301,39 @@ function 紫输入(图纸持有 = true, 技能等级 = 5): CraftInput {
 
 describe('金紫制作 · 图纸与降档', () => {
   it('图纸在手 + 高级技能 + 职业 → 可制作', () => {
-    expect(validateCraft(金输入(true), bag)).toEqual([]);
+    expect(validateCraft(金输入(true), bag, 3)).toEqual([]);
   });
   it('无图纸 → 可强行开工（不阻断），但走降档路径', () => {
-    expect(validateCraft(金输入(false), bag)).toEqual([]);
+    expect(validateCraft(金输入(false), bag, 3)).toEqual([]);
   });
-  it('技能等级不足（金需 Lv.1，紫需 Lv.5）→ 阻断', () => {
+  it('技能等级不足（金需 Lv.3，紫需 Lv.5）→ 阻断', () => {
     expect(validateCraft(紫输入(true, 3), bag, 3)[0]).toContain('Lv.5');
   });
   it('无对应职业 → 阻断', () => {
-    expect(validateCraft(金输入(true, 1, '无'), bag)[0]).toContain('职业');
+    expect(validateCraft(金输入(true, 3, '无'), bag)[0]).toContain('职业');
   });
   // Task 6：技能校验改由 checkSkill 统一判定，**分类**由此第一次被真正检查
   //（v2.1 前只比 等级：基础系 Lv.9 也能过金图纸写着的「高级技能 Lv.1」）
   it('金图纸要高级技能：基础系 Lv.9 照样拦（旧版只看等级会放行）', () => {
     const i = 金输入(true, 9);
     i.制作者.技能 = { ...i.制作者.技能!, 分类: '基础' };
-    const errs = validateCraft(i, bag);
+    const errs = validateCraft(i, bag, 3);
     expect(errs).toHaveLength(1);
     expect(errs[0]).toContain('高级');
     expect(errs[0]).toContain('基础');
   });
-  it('高级可代基础：高级技能做白/蓝配方不被拦（单向「上兼容下」）', () => {
-    const input = makeInput({ 配方: 锻造武器蓝 });
+  it('高级可代基础：高级技能做白/绿配方不被拦（单向「上兼容下」）', () => {
+    const input = makeInput({ 配方: 锻造武器绿 });
     input.制作者.技能 = { 分类: '高级', 阶位: 3, 等级: 3 };
     expect(validateCraft(input, bag)).toEqual([]);
   });
   // 照裁定：分类要求由**品质**推导，不信任配方自带的 技能要求.分类
   //（该字段由品质完全决定，存一份既能被撒谎又是冗余数据）
   it('坏图纸谎报分类：金图纸把 技能要求.分类 写成「基础」→ 仍按品质要高级（读该字段的闸门会形同虚设）', () => {
-    const i = 金输入(true, 1);
+    const i = 金输入(true, 3);
     i.配方 = { ...金配方, 技能要求: { 分类: '基础', 等级: 1 } }; // AI/GM 直写背包的坏图纸
     i.制作者.技能 = { ...i.制作者.技能!, 分类: '基础', 等级: 9 }; // 基础系 Lv.9：旧口径下会放行
-    const errs = validateCraft(i, bag);
+    const errs = validateCraft(i, bag, 3);
     expect(errs).toHaveLength(1);
     expect(errs[0]).toContain('高级');
   });
@@ -341,40 +342,36 @@ describe('金紫制作 · 图纸与降档', () => {
     expect(validateCraft(input, bag)).toEqual([]);
   });
   it('「银色」分类的制作者：高于高级 → 金图纸通过（主卡 schema 的合法分类值）', () => {
-    const i = 金输入(true, 1);
+    const i = 金输入(true, 3);
     i.制作者.技能 = { ...i.制作者.技能!, 分类: '银色' };
-    expect(validateCraft(i, bag)).toEqual([]);
+    expect(validateCraft(i, bag, 3)).toEqual([]);
   });
-  // spec §6.1：紫 = 高级技能 Lv.5 + 职业 + 高阶材料（核心材料档案阶位 ≥ 配方阶位）
   it('紫色配方 + 核心材料阶位 3 = 配方阶位 3 → 可制作', () => {
     expect(validateCraft(紫输入(), bag, 3)).toEqual([]);
   });
-  it('紫色配方 + 核心材料阶位 1 < 配方阶位 3 → 阻断（理由含「高阶材料」）', () => {
-    const errs = validateCraft(紫输入(), bag, 1);
-    expect(errs).toHaveLength(1);
-    expect(errs[0]).toContain('高阶材料');
-  });
-  it('紫色配方 + 未传核心材料档位（调用方无材料档案）→ 按不满足处理（fail-closed）', () => {
-    expect(validateCraft(紫输入(), bag)).toEqual([expect.stringContaining('高阶材料')]);
-  });
-  it('金色配方无高阶材料要求：核心材料阶位 1 也通过', () => {
-    expect(validateCraft(金输入(true), bag, 1)).toEqual([]);
+  it('金紫缺少同阶高品质核心材料时拒绝', () => {
+    expect(validateCraft(紫输入(), bag, 1).join()).toContain('阶位不足');
+    expect(validateCraft(紫输入(), bag).join()).toContain('顶格');
+    expect(validateCraft(金输入(true), bag, 1).join()).toContain('阶位不足');
+    const input = 紫输入();
+    input.核心材料[0].品质 = '金色';
+    expect(validateCraft(input, bag, 3).join()).toContain('紫色');
   });
   it('图纸在手：DC 无缺图纸修正，成品带效果、用配方指定名与风味描述', () => {
-    const out = executeCraft(金输入(true), 15, () => 0.5); // 15+45+1=61 ≥ DC48+5 → 精制
+    const out = executeCraft(金输入(true), 15, () => 0.5);
     expect(out.结果).toBe('精制');
     expect(out.DC.修正).toEqual([]);
     const p = out.新增[0] as any;
     expect(p.名称).toBe('狼王牙刃');
     expect(p.品质).toBe('金色');
-    expect(p.伤害骰).toBe('6d10'); // 短剑三阶 6d6，金色 +2 档骰面
+    expect(p.伤害骰).toBe('6d12'); // 短剑三阶 6d6，金色 +3 档骰面
     expect(p.效果['撕咬：命中时附加流血']).toContain('流血');
     expect(p.描述).toContain('嗜血成性');
   });
-  it('缺图纸：DC+5 且成品降一档（金→蓝）', () => {
-    const out = executeCraft(金输入(false), 15, () => 0.5); // 61 vs DC60 → 成功
+  it('缺图纸：DC+55 且成品降一档（金→蓝）', () => {
+    const out = executeCraft(金输入(false), 6, () => 0.5);
     expect(out.结果).toBe('成功');
-    expect(out.DC.修正).toEqual([{ 项: '缺图纸', 值: 5 }]);
+    expect(out.DC.修正).toEqual([{ 项: '缺图纸', 值: -5 }]);
     const p = out.新增[0] as any;
     expect(p.品质).toBe('蓝色');
     expect(p.名称).toBe('狼王牙刃'); // 降档不影响图纸指定名
@@ -383,7 +380,7 @@ describe('金紫制作 · 图纸与降档', () => {
   it('防具：数值取自 配方.参照模板（自由文本的 装备基础 不再参与查表）', () => {
     // 装备基础 故意给一个非光谱的自由文本：v2.1 起它只用于显示/命名，数值一律看 参照模板
     const 甲配方: 配方 = { ...锻造武器白, 名称: '狼皮重甲', 装备子类: '防具', 装备基础: '轻型兽皮甲', 参照模板: '重装' };
-    const out = executeCraft(makeInput({ 配方: 甲配方, 子类型: '轻装' }), 3, () => 0.5); // 3+8+3=14 → 成功
+    const out = executeCraft(makeInput({ 配方: 甲配方, 子类型: '轻装' }), 3, () => 0.5);
     const p = out.新增[0] as any;
     expect(p.类型).toBe('防具');
     expect(p.装备防御).toBe(4); // 重装白 = 4；若误用子类型 轻装 则为 1
@@ -395,7 +392,7 @@ describe('金紫制作 · 图纸与降档', () => {
       配方: { ...治疗药剂, 描述: '实验室里熬出的淡蓝药液。' },
       子类型: '', 核心材料: [{ 物品名: '月光草', 数量: 2 }], 辅料: [],
     });
-    const out = executeCraft(input, 12, () => 0.99); // 12+7+3=22 精制
+    const out = executeCraft(input, 12, () => 0.99);
     const p = out.新增[0] as any;
     expect(p.描述).toContain('淡蓝药液');
     expect(p.描述).toContain('22');
@@ -418,24 +415,22 @@ describe('v2.1 制作修订', () => {
       核心材料: [{ 物品名: '精铁', 数量: 1 }],
       辅料: [],
     });
-    // 一阶蓝色饰品的主加成基准就是 0（世界书加成表如此），故掷自然 20 走杰作升档到金色，
-    // 断言才盯得住「数值确实取自 attrBonus('饰品')」而不是别处
     const p = executeCraft(input, 20, () => 0.5).新增[0] as any;
     expect(p.类型).toBe('饰品');
     expect(p.名称).toBe('寒铁指环');
-    expect(p.主属性加成).toBeGreaterThan(0);
+    expect(p.主属性加成).toBe(1);
     expect(p.伤害骰).toBe('无');
     expect(p.倍率).toBe(0);
     expect(p.装备防御).toBe(0);
     expect(p.装备闪避).toBe(0);
     expect(p.负重).toBe(0);
-    expect(p.穿戴门槛).toContain('主属性≥9'); // 轻装金色基准 = 9（中装 10 / 重装 12 都不是）
+    expect(p.穿戴门槛).toBe('主属性≥13，副属性≥8');
   });
   it('装备种类自由：名称用自由文本，数值取参照模板', () => {
     const input = makeInput({
       配方: 配方Schema.parse({
         名称: '浮游炮', 来源: '图纸', 行业: '工程', 成品类型: '装备', 装备子类: '武器',
-        品质: '蓝色', 阶位: 1, 装备基础: '浮游炮', 参照模板: '突击步枪', 成品名: '浮游炮',
+        品质: '蓝色', 阶位: 1, 装备基础: '浮游炮', 参照模板: '弩', 成品名: '浮游炮',
         材料: [{ 类别: '金属', 数量: 2, 核心: true }],
         技能要求: { 分类: '基础', 等级: 3 },
       }),
@@ -444,7 +439,7 @@ describe('v2.1 制作修订', () => {
     });
     const p = executeCraft(input, 10, () => 0.5).新增[0] as any;
     expect(p.名称).toBe('浮游炮');
-    expect(p.伤害骰).toBe('3d8'); // 突击步枪一阶白=3d6，蓝+1级→d8
+    expect(p.伤害骰).toBe('3d12'); // 弩一阶白=3d8，蓝+2级→d12
   });
   it('道具自定义：AI 给的类型/固定值决定成品数值，且效果落装', () => {
     const input = makeInput({
@@ -458,7 +453,7 @@ describe('v2.1 制作修订', () => {
       核心材料: [{ 物品名: '月光草', 数量: 2 }],
       辅料: [],
     });
-    const p = executeCraft(input, 15, () => 0.99).新增[0] as any; // 15+7+3=25 ≥ DC20+5 → 精制
+    const p = executeCraft(input, 15, () => 0.99).新增[0] as any;
     expect(p.名称).toBe('狼血秘药');
     expect(p.效果['饮下后短暂提升感知']).toBeDefined();
     expect(p.描述).toContain('47'); // 45×1阶 + PER修正2×阶位系数1（固定值×阶位 + 修正×阶位系数）
@@ -480,8 +475,8 @@ describe('v2.1 制作修订', () => {
       核心材料: [{ 物品名: '精铁', 数量: 2 }],
       辅料: [],
     });
-    const p = executeCraft(input, 10, () => 0.5).新增[0] as any; // 10+7+3=20 ≥ DC10+5 → 精制
-    expect(p.描述).toContain('4d6'); // 蓝色 = 4 骰（品质决定骰数；固定值 30 绝不参与骰数）
+    const p = executeCraft(input, 10, () => 0.5).新增[0] as any;
+    expect(p.描述).toContain('6d6'); // 蓝色 = 6 骰（品质决定骰数；固定值 30 绝不参与骰数）
     expect(p.描述).not.toContain('30d6'); // 旧口径（固定值当骰数）会产出 30d6 —— 那正是被裁定去掉的高估
     expect(p.描述).toContain('+30'); // 固定值作为独立加法项出现（附加伤害）
     expect(p.描述).toContain('+30+2'); // 其后是 PER修正2×阶位系数1（两项分开呈现，合计 32）
@@ -494,7 +489,7 @@ describe('v2.1 制作修订', () => {
   });
   it('多核心材料：失败时每件各损毁一半（世界书：每种核心材料损毁 50%）', () => {
     const input = makeInput({
-      配方: 锻造武器蓝, // DC 15：2+8+3=13 < 15 → 失败
+      配方: 锻造武器绿, 阶位: 2,
       核心材料: [{ 物品名: '精铁', 数量: 2 }, { 物品名: '兽骨', 数量: 3 }],
       辅料: [],
     });
@@ -515,6 +510,58 @@ describe('v2.1 制作修订', () => {
       { 物品名: '兽骨', 数量: 3 },
       { 物品名: '月光草', 数量: 4 },
     ]);
+  });
+});
+
+
+describe('五档制作约束', () => {
+  it.each([
+    ['蓝色', '绿色'], ['金色', '蓝色'], ['紫色', '金色'],
+  ] as const)('%s 缺图纸，装备和道具即使杰作仍只降一档', (品质, 降档) => {
+    for (const recipe of [锻造武器白, 治疗药剂]) {
+      const i = makeInput({ 配方: { ...recipe, 品质 }, 图纸持有: false });
+      const out = executeCraft(i, 20, () => 1);
+      expect(out.DC.最终).toBe(computeDC(品质, 1).基础 + 20);
+      expect(out.新增[0].品质).toBe(降档);
+    }
+  });
+  it.each([['白色', 2], ['绿色', 4], ['蓝色', 6], ['金色', 6], ['紫色', 6]] as const)(
+    '%s 一阶伤害骰 %id6', (品质, dice) => {
+      const i = makeInput({ 配方: { ...治疗药剂, 品质, 道具类型: '爆炸物' } });
+      expect(executeCraft(i, 20, Math.random).新增[0].描述).toContain(dice + 'd6');
+    },
+  );
+  it('蓝色按高级 Lv.1 和对应职业核验，即使图纸伪造等级或技能缺失也不放行', () => {
+    const i = 金输入(true, 1);
+    i.配方 = { ...i.配方, 品质: '蓝色', 技能要求: { 分类: '基础', 等级: 5 } };
+    expect(validateCraft(i, bag, 3)).toEqual([]);
+    i.制作者.职业名 = '剑士';
+    expect(validateCraft(i, bag, 3).join()).toContain('职业');
+    i.制作者.技能 = undefined;
+    expect(validateCraft(i, bag, 3).join()).toContain('未掌握');
+  });
+  it('金色最低高级 Lv.3，不因旧图纸 Lv.1 放宽', () => {
+    expect(validateCraft(金输入(true, 2), bag, 3).join()).toContain('Lv.3');
+  });
+  it('野外允许白装和基础标准耗材，拦截绿色装备', () => {
+    const 设施 = { 修正: -3, 仅白色: true, 标签: '野外' };
+    const 标准绿 = STANDARD_GOODS_RECIPES.find(r => r.品质 === '绿色')!;
+    expect(validateCraft(makeInput({ 设施, 配方: 标准绿 }), bag)).toEqual([]);
+    expect(validateCraft(makeInput({ 设施 }), bag)).toEqual([]);
+    expect(validateCraft(makeInput({ 设施, 配方: 锻造武器绿 }), bag).join()).toContain('野外');
+  });
+  it('制作者裸属性和等级按玩家阶位乘算，修正只作用于 DC', () => {
+    const i = makeInput({ 阶位: 2, 越阶材料: true, 劣质材料: true });
+    i.设施.修正 = 3;
+    i.制作者.属性修正值.STR = 900;
+    const out = executeCraft(i, 10, Math.random);
+    expect(out.DC.最终).toBe(64 - (3 + 2 - 3) * 4);
+    expect(out.检定值).toBeCloseTo((9 / 19 + 0.5) * 21 * 4);
+    expect(out.摘要[0]).toContain(out.检定值.toFixed(2));
+  });
+  it('批量与重复材料合并后核验库存', () => {
+    expect(validateCraft(makeInput({ 数量: -1 }), bag).join()).toContain('批量');
+    expect(validateCraft(makeInput({ 辅料: [{ 物品名: '精铁', 数量: 4 }] }), bag).join()).toContain('数量不足');
   });
 });
 

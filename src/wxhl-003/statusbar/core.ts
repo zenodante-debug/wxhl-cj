@@ -26,8 +26,13 @@ import {
   softCapOf,
   applyAutoLevelAndDerivedStats,
   recalcAllEntities,
+  subscribeAutoCalc,
 } from './autoCalc';
+import { 编辑主线说明, 拆分说明, 清理离本 } from '../sessionLock';
 import { hasContractorData, readLatestValidMvuData, type MvuReadResult } from '../mvuRead';
+import { 战斗减伤显示 } from './derivedCombat';
+import { activeShield } from '../crafting/equipTables';
+import { checkEquipThreshold, targetPathToSegments } from './equipThreshold';
 
 /** 挂载状态栏到 root 元素，返回卸载函数（附带 pause/resume：收起时只暂停，展开时复用 DOM） */
 export function mountStatusbar(
@@ -52,7 +57,7 @@ export function mountStatusbar(
   let navReady = false;
   let navRenderFrame: number | null = null;
   let navLastSignature = '';
-  let updateListener: EventOnReturn | undefined;
+  let updateListener: ReturnType<typeof subscribeAutoCalc> | undefined;
   let extraListeners: EventOnReturn[] = [];
   let fallbackState: { active: boolean; backSteps: number } = { active: false, backSteps: 0 };
 
@@ -344,7 +349,12 @@ export function mountStatusbar(
         if (旧档 !== undefined && 新档 === 旧档 + 1) free += 升级送点[新档] ?? 0;
         _.set(data.stat_data, basePath + '.属性.未分配属性点', free);
       }
-      _.set(data.stat_data, path, newVal);
+      const oldWorld = data.stat_data.契约者.当前世界;
+      const value = path === '契约者.当前副本任务.主线任务.说明'
+        ? 编辑主线说明(_.get(data.stat_data, path), newVal)
+        : newVal;
+      _.set(data.stat_data, path, value);
+      if (path === '契约者.当前世界') 清理离本(data.stat_data.契约者, oldWorld);
 
       applyAutoLevelAndDerivedStats(data.stat_data, basePath);
 
@@ -1215,15 +1225,9 @@ export function mountStatusbar(
           'kg</span></div>';
       h += '</div>';
       /* 战斗向衍生属性（减伤率/暴击率/暴击倍率/行动/韧性/穿甲/势能/真防）：敌我都显示，战斗需要。
-         减伤率按来源罗列（与个人面板同一口径）：防御减伤（由 衍生属性.防御 推）＋ 额外减伤 */
-      const eDefReduce = defVal > 0 ? Math.round((defVal / (defVal + 100)) * 1000) / 10 : 0;
+         13.1 攻防重构口径：展示综合常驻减伤 + 防御减伤 / 常驻额外减伤（常驻上限 70%，综合不封顶） */
       h += '<div class="grid-2" style="margin-top:2px;">';
-      h +=
-        '<div class="row"><span class="label">减伤率</span><span class="value-dim">防御 ' +
-        eDefReduce +
-        '%｜额外 ' +
-        reduceVal +
-        '%</span></div>';
+      h += '<div class="row"><span class="label">减伤率</span><span class="value-dim">' + 战斗减伤显示(defVal, reduceVal) + '</span></div>';
       h += '<div class="row"><span class="label">暴击率</span><span class="value-dim">' + critRateVal + '%</span></div>';
       h += '<div class="row"><span class="label">暴击倍率</span><span class="value-dim">×' + critMultVal + '</span></div>';
       h += '<div class="row"><span class="label">行动</span><span class="value-dim">' + actionsVal + '</span></div>';
@@ -1746,10 +1750,8 @@ export function mountStatusbar(
           'kg' +
           (extraLoad ? `<span style="font-size:12px;color:#a09080;margin-left:4px;">(+${extraLoad})</span>` : ''),
       );
-      /* 减伤率按来源罗列（11.1 口径：AI 自己做乘法合成总额并写入 减伤率额外加成，
-         前端只罗列各来源的具体百分比，不再给「加法感」的合成数字——否则会加到一百以上） */
-      const defReduce = defVal > 0 ? Math.round((defVal / (defVal + 100)) * 1000) / 10 : 0;
-      $c.find('#der-reduce').html(`防御 ${defReduce}%｜额外 ${extraReduce}%`);
+      /* 13.1 攻防重构口径：展示综合常驻减伤 + 防御减伤 / 常驻额外减伤 */
+      $c.find('#der-reduce').html(战斗减伤显示(defVal, extraReduce));
       $c.find('#der-critrate').html(
         critRateVal +
           '%' +
@@ -2103,7 +2105,7 @@ export function mountStatusbar(
 
       let mainQuest = d('契约者.当前副本任务.主线任务', {}),
         mqName = _.get(mainQuest, '名称', ''),
-        mqDesc = _.get(mainQuest, '说明', ''),
+        mqDesc = 拆分说明(_.get(mainQuest, '说明', '')).正文,
         mqReward = _.get(mainQuest, '奖励', ''),
         mqStatus = _.get(mainQuest, '状态', '进行中'),
         mqHtml = '';
@@ -2118,7 +2120,7 @@ export function mountStatusbar(
           '</span> <span style="color:#ddd5c8; font-size:14px;">' +
           editText(mqName, '契约者.当前副本任务.主线任务.名称') +
           '</span>';
-        if (mqDesc) {
+        if (mqDesc || mainQuest.说明) {
           mqHtml +=
             '<div class="quest-desc" style="font-size:14px;">' +
             editText(mqDesc, '契约者.当前副本任务.主线任务.说明') +
@@ -2422,18 +2424,8 @@ export function mountStatusbar(
   function bindUpdateListener(): void {
     stopUpdateListeners();
     try {
-      updateListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, async function (vars: any) {
-        if (!navMounted || !navActive) return;
-        try {
-          if (hasContractorData(vars)) {
-            if (recalcAllEntities(vars.stat_data)) {
-              await Mvu.replaceMvuData(vars, { type: 'message', message_id: 'latest' });
-            }
-          }
-        } catch (e) {
-          console.error('事件更新失败', e);
-        }
-        renderIfChanged(vars, false);
+      updateListener = subscribeAutoCalc(vars => {
+        if (navMounted && navActive) renderIfChanged(vars, false);
       });
       if (typeof tavern_events !== 'undefined') {
         const onFloorEvent = () => {
@@ -2785,7 +2777,8 @@ export function mountStatusbar(
     /* 背包删除 */
     $c.on('click', '.btn-delete-bag', async function (this: HTMLElement, e: JQuery.Event) {
       e.stopPropagation();
-      const itemName = $(this).data('itemname');
+      const itemName = String($(this).attr('data-itemname') || '');
+      if (!itemName) return;
       const data = getWritableLatestData();
       if (!data) {
         populateCharacterData();
@@ -2793,7 +2786,7 @@ export function mountStatusbar(
       }
       if (!confirm('【警告】确认从背包中永久删除 [' + itemName + '] 吗？此操作不可逆！')) return;
       try {
-        _.unset(data.stat_data, '契约者.背包.' + itemName);
+        _.unset(data.stat_data, ['契约者', '背包', itemName]);
         appendSystemLog(data, `你 销毁了背包中的物品: ${itemName}`);
         await Mvu.replaceMvuData(data, { type: 'message', message_id: 'latest' });
         populateCharacterData();
@@ -2809,17 +2802,19 @@ export function mountStatusbar(
         alert(HUB_GATE_HINT);
         return;
       }
-      const itemName = $(this).data('itemname');
+      const itemName = String($(this).attr('data-itemname') || '');
+      if (!itemName) return;
       try {
         const data = getWritableLatestData();
         if (!data) {
           populateCharacterData();
           return;
         }
-        const item = _.cloneDeep(_.get(data.stat_data, '契约者.背包.' + itemName));
+        const bagPath = ['契约者', '背包', itemName];
+        const item = _.cloneDeep(_.get(data.stat_data, bagPath));
         if (!item) return;
         const count = Number(item.数量 ?? 1) || 1;
-        _.unset(data.stat_data, '契约者.背包.' + itemName);
+        _.unset(data.stat_data, bagPath);
         saveStorage(deposit(loadStorage(), itemName, item));
         appendSystemLog(data, `你把「${itemName}」×${count} 存入了储藏室`);
         await Mvu.replaceMvuData(data, { type: 'message', message_id: 'latest' });
@@ -2836,7 +2831,8 @@ export function mountStatusbar(
         alert(HUB_GATE_HINT);
         return;
       }
-      const itemName = $(this).data('itemname');
+      const itemName = String($(this).attr('data-itemname') || '');
+      if (!itemName) return;
       try {
         const data = getWritableLatestData();
         if (!data) {
@@ -2846,9 +2842,9 @@ export function mountStatusbar(
         const w = withdraw(loadStorage(), itemName);
         if (!w) return;
         const count = Number(w.item.数量 ?? 1) || 1;
-        const bagPath = '契约者.背包.' + itemName;
+        const bagPath = ['契约者', '背包', itemName];
         const exist = _.get(data.stat_data, bagPath);
-        if (exist) _.set(data.stat_data, bagPath + '.数量', (Number(exist.数量 ?? 1) || 1) + count);
+        if (exist) _.set(data.stat_data, [...bagPath, '数量'], (Number(exist.数量 ?? 1) || 1) + count);
         else _.set(data.stat_data, bagPath, { ...w.item, 数量: count });
         saveStorage(w.next);
         appendSystemLog(data, `你从储藏室取出了「${itemName}」×${count}`);
@@ -2883,9 +2879,11 @@ export function mountStatusbar(
     /* 脱下装备 */
     $c.on('click', '.btn-unequip', async function (this: HTMLElement, e: JQuery.Event) {
       e.stopPropagation();
-      const slot = $(this).data('slot');
-      const targetPath = $(this).data('targetpath');
-      const displayName = targetPath === '契约者' ? '你' : targetPath.split('.').pop();
+      const slot = String($(this).attr('data-slot') || '');
+      const targetPath = String($(this).attr('data-targetpath') || '');
+      if (!slot || !targetPath) return;
+      const targetSegs = targetPathToSegments(targetPath);
+      const displayName = targetPath === '契约者' ? '你' : targetSegs[targetSegs.length - 1];
 
       const data = getWritableLatestData();
       if (!data) {
@@ -2894,9 +2892,10 @@ export function mountStatusbar(
       }
       if (!confirm('确认脱下 ' + displayName + ' [' + slot + '] 的装备吗？')) return;
       try {
-        const eq = _.cloneDeep(_.get(data.stat_data, targetPath + '.装备.' + slot, {}));
+        const equipPath = [...targetSegs, '装备', slot];
+        const eq = _.cloneDeep(_.get(data.stat_data, equipPath, {}));
         if (eq.名称 && eq.名称 !== '无') {
-          const bagPath = '契约者.背包.' + eq.名称;
+          const bagPath = ['契约者', '背包', String(eq.名称)];
           const exist = _.get(data.stat_data, bagPath);
           if (exist) {
             eq.数量 = (exist.数量 || 0) + 1;
@@ -2925,7 +2924,7 @@ export function mountStatusbar(
             描述: '无',
             数量: 1,
           };
-          _.set(data.stat_data, targetPath + '.装备.' + slot, emptyEquip);
+          _.set(data.stat_data, equipPath, emptyEquip);
 
           applyAutoLevelAndDerivedStats(data.stat_data, targetPath);
           appendSystemLog(data, `${displayName} 脱下了 [${slot}] 的装备: ${eq.名称}`);
@@ -2941,10 +2940,10 @@ export function mountStatusbar(
     /* 装备穿戴 */
     $c.on('click', '.btn-equip', async function (this: HTMLElement, e: JQuery.Event) {
       e.stopPropagation();
-      const itemName = $(this).data('itemname');
+      const itemName = String($(this).attr('data-itemname') || '');
       const slot = $(this).siblings('.equip-slot-select').val() as string;
       const targetPath = $(this).siblings('.equip-target-select').val() as string;
-      if (!slot || !targetPath) return;
+      if (!itemName || !slot || !targetPath) return;
 
       try {
         const data = getWritableLatestData();
@@ -2952,22 +2951,47 @@ export function mountStatusbar(
           populateCharacterData();
           return;
         }
-        const bagItem = _.cloneDeep(_.get(data.stat_data, '契约者.背包.' + itemName));
+        const bagPath = ['契约者', '背包', itemName];
+        const bagItem = _.cloneDeep(_.get(data.stat_data, bagPath));
         if (!bagItem) return;
 
         if (!isEquippableItem(bagItem)) {
-          alert('【系统】[' + itemName + '] 是非装备类物品，无法穿戴！');
+          const msg = `[${itemName}] 是非装备类物品，无法穿戴！`;
+          if (typeof toastr !== 'undefined' && typeof toastr.warning === 'function') toastr.warning(msg, '无法穿戴');
+          else console.warn('[wxhl-statusbar]', msg);
           return;
         }
 
-        const oldEq = _.cloneDeep(_.get(data.stat_data, targetPath + '.装备.' + slot));
+        const targetSegs = targetPathToSegments(targetPath);
+        const targetEntity = _.get(data.stat_data, targetSegs);
+        if (activeShield(bagItem)) {
+          if (!['主武器','副武器'].includes(slot)) {
+            toastr.warning('盾牌只能装备在武器槽');
+            return;
+          }
+          const other = slot === '主武器' ? '副武器' : '主武器';
+          if (activeShield(targetEntity?.装备?.[other])) {
+            toastr.warning('只能装备一面盾牌');
+            return;
+          }
+        }
+        const thresholdFails = checkEquipThreshold(targetEntity, bagItem);
+        if (thresholdFails.length) {
+          const msg = `无法装备 [${itemName}]：未满足穿戴门槛（${thresholdFails.join('、')}）`;
+          if (typeof toastr !== 'undefined' && typeof toastr.warning === 'function') toastr.warning(msg, '穿戴门槛');
+          else console.warn('[wxhl-statusbar]', msg);
+          return;
+        }
+
+        const equipPath = [...targetSegs, '装备', slot];
+        const oldEq = _.cloneDeep(_.get(data.stat_data, equipPath));
 
         const count = bagItem.数量 || 1;
         if (count > 1) {
-          _.set(data.stat_data, '契约者.背包.' + itemName + '.数量', count - 1);
+          _.set(data.stat_data, [...bagPath, '数量'], count - 1);
           delete bagItem.数量;
         } else {
-          _.unset(data.stat_data, '契约者.背包.' + itemName);
+          _.unset(data.stat_data, bagPath);
           delete bagItem.数量;
         }
 
@@ -2995,10 +3019,10 @@ export function mountStatusbar(
         if (!newEq.名称 || newEq.名称 === '无') newEq.名称 = itemName;
         delete newEq.装备类型;
         if (newEq.描述_装备 !== undefined) delete newEq.描述_装备;
-        _.set(data.stat_data, targetPath + '.装备.' + slot, newEq);
+        _.set(data.stat_data, equipPath, newEq);
 
         if (oldEq && oldEq.名称 && oldEq.名称 !== '无') {
-          const oldBagPath = '契约者.背包.' + oldEq.名称;
+          const oldBagPath = ['契约者', '背包', String(oldEq.名称)];
           const exist = _.get(data.stat_data, oldBagPath);
           if (exist) {
             oldEq.数量 = (exist.数量 || 0) + 1;
@@ -3010,8 +3034,8 @@ export function mountStatusbar(
 
         applyAutoLevelAndDerivedStats(data.stat_data, targetPath);
 
-        const displayName = targetPath === '契约者' ? '你' : targetPath.split('.').pop();
-        appendSystemLog(data, `${displayName} 在 [${slot}] 槽位装备了: ${bagItem.名称}`);
+        const displayName = targetPath === '契约者' ? '你' : targetSegs[targetSegs.length - 1];
+        appendSystemLog(data, `${displayName} 在 [${slot}] 槽位装备了: ${newEq.名称}`);
 
         await Mvu.replaceMvuData(data, { type: 'message', message_id: 'latest' });
         populateCharacterData();

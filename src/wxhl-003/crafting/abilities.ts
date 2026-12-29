@@ -25,7 +25,7 @@ export const CraftAbilitySchema = z.object({
   技能阶位: z.number().int().min(1).max(5).nullable().prefault(null),
   阶位上限: z.number().int().min(1).max(5).nullable().prefault(null),
   额外阶位: z.number().int().min(0).max(4).prefault(0),
-  品质突破: z.array(z.enum(['白色', '蓝色', '金色', '紫色', '银色'])).prefault([]),
+  品质突破: z.array(z.enum(['白色', '绿色', '蓝色', '金色', '紫色', '银色'])).prefault([]),
   效果上限: z.number().int().min(2).nullable().prefault(null),
   额外效果: z.number().int().min(0).prefault(0),
   效果不限: z.boolean().prefault(false),

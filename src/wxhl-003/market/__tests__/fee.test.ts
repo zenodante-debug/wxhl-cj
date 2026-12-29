@@ -66,15 +66,21 @@ describe('opFeeFor · 费用曲线（蓝武一阶基准 100 的工作表逐行�
   });
 });
 
-describe('baseUpOf · 一阶基准价', () => {
-  it('装备按 类型×品质 查表取下限', () => {
-    expect(baseUpOf('equip', { 品质: '蓝色' }, '武器')).toBe(100);
-    expect(baseUpOf('equip', { 品质: '金色' }, '武器')).toBe(400);
-    expect(baseUpOf('equip', { 品质: '紫色' }, '防具')).toBe(1000);
+describe('baseUpOf · UID 377667 一阶基准价', () => {
+  it('装备按 类型×品质 查表取下限（含灰色封印与红封/红解/黑）', () => {
+    expect(baseUpOf('equip', { 品质: '绿色' }, '武器')).toBe(100);
+    expect(baseUpOf('equip', { 品质: '红封' }, '武器')).toBe(300);
+    expect(baseUpOf('equip', { 品质: '蓝色' }, '武器')).toBe(400);
+    expect(baseUpOf('equip', { 品质: '金色' }, '武器')).toBe(1500);
+    expect(baseUpOf('equip', { 品质: '紫色' }, '防具')).toBe(4000);
+    expect(baseUpOf('equip', { 品质: '银色' }, '武器')).toBe(6000);
+    expect(baseUpOf('equip', { 品质: '红色解封' }, '武器')).toBe(6000);
+    expect(baseUpOf('equip', { 品质: '黑色' }, '武器')).toBe(6600);
+    expect(baseUpOf('equip', { 品质: '灰色封印(紫色)' }, '防具')).toBe(4000);
   });
   it('道具与武器同表（按品质查武器基准）', () => {
-    expect(baseUpOf('goods', { 品质: '蓝色' })).toBe(100);
-    expect(baseUpOf('goods', { 品质: '金色' })).toBe(400);
+    expect(baseUpOf('goods', { 品质: '蓝色' })).toBe(400);
+    expect(baseUpOf('goods', { 品质: '金色' })).toBe(1500);
     expect(baseUpOf('goods', { 品质: '白色' })).toBe(30);
   });
   it('品质不可识别 → 退白色武器下限 30', () => {
@@ -83,44 +89,54 @@ describe('baseUpOf · 一阶基准价', () => {
   });
 });
 
-describe('assessDeterministic · 数值超基准反查真实阶位（最高属性加成阈值，含超脱档）', () => {
+describe('assessDeterministic · UID 377745 数值超基准反查真实阶位（含超脱档）', () => {
   const 蓝武 = { 名称: '制式长刀', 品质: '蓝色', 类型: '武器', 阶位: '一阶', 主属性: 'STR', 伤害骰: '无' };
-  // 蓝·武器 主属性加成最高值表 [1,2,4,6,9,11]
-  it('主属性加成 10 → 四阶（最高值+5 宽松：10 ≤ 四阶 6+5=11）', () => {
-    const r = assessDeterministic({ ...蓝武, 主属性加成: 10 }, { quality: '蓝色', category: '武器' }, 0)!;
-    expect(r.realIdx).toBe(3); // 10 > 三阶 4+5=9，≤ 四阶 6+5=11 → 四阶
+  // 蓝·武器 主属性加成最高值表 [2,3,5,9,12,14]
+  it('主属性加成 12 → 四阶（最高值+5 宽松：12 > 三阶 5+5=10，≤ 四阶 9+5=14）', () => {
+    const r = assessDeterministic({ ...蓝武, 主属性加成: 12 }, { quality: '蓝色', category: '武器' }, 0)!;
+    expect(r.realIdx).toBe(3);
     expect(r.points[0]).toContain('四阶');
   });
-  it('主属性加成 8 → 三阶（宽松：8 > 二阶 2+5=7，≤ 三阶 4+5=9）', () => {
-    const r = assessDeterministic({ ...蓝武, 主属性加成: 8 }, { quality: '蓝色', category: '武器' }, 0)!;
+  it('主属性加成 9 → 三阶（宽松：9 > 二阶 3+5=8，≤ 三阶 5+5=10）', () => {
+    const r = assessDeterministic({ ...蓝武, 主属性加成: 9 }, { quality: '蓝色', category: '武器' }, 0)!;
     expect(r.realIdx).toBe(2);
     expect(r.points[0]).toContain('三阶');
   });
-  it('基准内（2 ≤ 二阶 2）→ 不触发', () => {
-    expect(assessDeterministic({ ...蓝武, 主属性加成: 2 }, { quality: '蓝色', category: '武器' }, 1)).toBeNull();
+  it('基准内（3 ≤ 二阶 3）→ 不触发', () => {
+    expect(assessDeterministic({ ...蓝武, 主属性加成: 3 }, { quality: '蓝色', category: '武器' }, 1)).toBeNull();
   });
-  it('副属性 4 ≤ 一阶最高 floor(1×0.5)+5=5 → 不触发（宽松）', () => {
-    expect(assessDeterministic({ ...蓝武, 副属性加成: 4 }, { quality: '蓝色', category: '武器' }, 0)).toBeNull();
+  it('副属性 5 ≤ 一阶最高 floor(2×0.5)+5=6 → 不触发（宽松）', () => {
+    expect(assessDeterministic({ ...蓝武, 副属性加成: 5 }, { quality: '蓝色', category: '武器' }, 0)).toBeNull();
   });
-  it('防御 200 超出各阶上限（15×[1,2,4,7,11]+6=171）→ 超脱', () => {
-    const r = assessDeterministic({ ...蓝武, 装备防御: 200 }, { quality: '蓝色', category: '武器' }, 0)!;
+  it('六档超重盾按自身合法防御与强化收费，不放宽闪避', () => {
+    const shield = {...蓝武, 描述:'【模板：超重型盾牌】', 主属性:'CON', 倍率:0, 装备防御:37, 强化等级:10};
+    const cls = { quality:'蓝色', category:'武器' };
+    expect(assessDeterministic(shield,cls,0)).toBeNull();
+    expect(assessDeterministic({...shield, 装备闪避:37},cls,0)).not.toBeNull();
+  });
+  it('防御 250：常规品质超出五阶上限（20×11+6=226）→ 超脱；黑装（30×11+6=336）仅达五阶', () => {
+    const r = assessDeterministic({ ...蓝武, 装备防御: 250 }, { quality: '蓝色', category: '武器' }, 0)!;
     expect(r.realIdx).toBe(5);
+    const blk = assessDeterministic({ ...蓝武, 品质: '黑色', 装备防御: 250 }, { quality: '黑色', category: '防具' }, 0)!;
+    expect(blk.realIdx).toBe(4);
+    const blkOp = assessDeterministic({ ...蓝武, 品质: '黑色', 装备防御: 340 }, { quality: '黑色', category: '防具' }, 0)!;
+    expect(blkOp.realIdx).toBe(5);
   });
   it('真实存档回归：夜翼披风（闪避2/一阶）与制式重甲（防御6/闪避-6/一阶）不触发', () => {
     expect(assessDeterministic({ 装备闪避: 2 }, { quality: '蓝色', category: '防具' }, 0)).toBeNull();
     expect(assessDeterministic({ 装备防御: 6, 装备闪避: -6 }, { quality: '白色', category: '防具' }, 0)).toBeNull();
   });
   it('饰品强化计入属性上限（基准+强化+5；+5 宽松对武器/防具/饰品一视同仁）', () => {
-    // 蓝·饰品 主属性基准 [0,1,2,3,5,6]，强化+2 且 +5 宽松 → 一阶上限 = 0+2+5=7
+    // 蓝·饰品 主属性基准 [1,2,3,5,7,8]，强化+2 且 +5 宽松 → 一阶上限 = 1+2+5=8
     const cls = { quality: '蓝色', category: '饰品' };
-    expect(assessDeterministic({ 名称: '戒', 品质: '蓝色', 类型: '饰品', 阶位: '一阶', 主属性加成: 3, 强化等级: 2 }, cls, 0)).toBeNull(); // 3 ≤ 7
-    const r = assessDeterministic({ 名称: '戒', 品质: '蓝色', 类型: '饰品', 阶位: '一阶', 主属性加成: 8, 强化等级: 2 }, cls, 0)!;
-    expect(r.realIdx).toBe(1); // 8 > 7，≤ 二阶 1+2+5=8 → 二阶
+    expect(assessDeterministic({ 名称: '戒', 品质: '蓝色', 类型: '饰品', 阶位: '一阶', 主属性加成: 3, 强化等级: 2 }, cls, 0)).toBeNull(); // 3 ≤ 8
+    const r = assessDeterministic({ 名称: '戒', 品质: '蓝色', 类型: '饰品', 阶位: '一阶', 主属性加成: 9, 强化等级: 2 }, cls, 0)!;
+    expect(r.realIdx).toBe(1); // 9 > 8，≤ 二阶 2+2+5=9 → 二阶
     expect(r.points[0]).toContain('强化');
   });
   it('多维度同时超模取较高者', () => {
     const r = assessDeterministic(
-      { ...蓝武, 主属性加成: 8, 装备防御: 200 },
+      { ...蓝武, 主属性加成: 9, 装备防御: 250 },
       { quality: '蓝色', category: '武器' },
       0,
     )!;

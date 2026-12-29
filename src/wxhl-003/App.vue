@@ -242,6 +242,27 @@
                 <span class="app-label">回廊刻印</span>
                 <span class="app-sub">{{ appSubs.imprint }}</span>
               </div>
+              <div class="app-icon-wrapper" @click="currentView = 'map'">
+                <div class="app-icon map-icon">
+                  <svg viewBox="0 0 32 32" fill="none" stroke="#e7c689" stroke-width="1.2">
+                    <circle cx="16" cy="16" r="11" />
+                    <path d="M16 1v6m0 18v6M1 16h6m18 0h6M9 23l4-10 10-4-4 10Z" />
+                    <path d="m13 13 10-4-4 10Z" fill="#c45139" />
+                  </svg>
+                </div>
+                <span class="app-label">地图</span>
+                <span class="app-sub">回廊与现实</span>
+              </div>
+              <div class="app-icon-wrapper" @click="currentView = 'timeline'">
+                <div class="app-icon timeline-icon">
+                  <svg viewBox="0 0 32 32" fill="none" stroke="#efd39d" stroke-width="1.4">
+                    <path d="M5 15a11 11 0 1 1 3 9M2 10l3 5 5-3M16 9v8l5 3" />
+                    <circle cx="16" cy="17" r="2" fill="#b6402b" />
+                  </svg>
+                </div>
+                <span class="app-label">时间线</span>
+                <span class="app-sub">事件纪要</span>
+              </div>
             </div>
           </div>
           <div class="desktop-pager">
@@ -274,6 +295,7 @@
             ><span class="hdr-spacer"></span>
           </div>
 
+          <div v-if="store.storageError && !showPostDialog" class="refresh-err">{{ store.storageError }}</div>
           <template v-if="!activeThread">
             <div class="section-tabs">
               <button
@@ -290,7 +312,7 @@
                 v-if="store.activeSection !== 'rank'"
                 class="section-tab refresh-tab"
                 @click="onRefresh"
-                :disabled="store.refreshing"
+                :disabled="store.refreshing || !store.ready"
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -307,7 +329,7 @@
                 v-if="store.activeSection !== 'rank'"
                 class="section-tab influence-tab"
                 @click="onExtractInfluence"
-                :disabled="store.influenceAnalyzing"
+                :disabled="store.influenceAnalyzing || !store.ready"
                 :class="{ hasEvents: store.influenceEvents.length > 0 }"
               >
                 <svg
@@ -351,27 +373,26 @@
                     <polyline points="23 4 23 10 17 10" />
                     <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
                   </svg>
-                  <span class="tab-label">{{ store.rankRefreshing ? '读取中' : '刷新排名' }}</span>
+                  <span class="tab-label">{{ store.rankRefreshing ? '读取中' : '刷新我的排名' }}</span>
                 </button>
               </div>
-              <div class="scroll-area">
+              <div :key="store.rankIndex" class="scroll-area">
                 <div class="rank-board">
                   <div class="rank-title">{{ RANK_BOARDS[store.rankIndex].title }}</div>
-                  <div v-if="store.playerRank && store.rankIndex === playerTier" class="rank-player-banner">
-                    🎯 你的排名已录入！
-                  </div>
+                  <div class="rank-player-banner">{{ store.playerRank }}</div>
                   <div class="rank-hdr">
-                    <span class="rh-rank">#</span><span class="rh-name">契约者</span><span class="rh-lv">Lv</span
-                    ><span class="rh-team">所属</span>
+                    <span class="rh-rank">#</span><span class="rh-name">称号</span><span class="rh-lv">Lv</span
+                    ><span class="rh-team">所属小队</span>
                   </div>
-                  <template v-for="it in rankedItems" :key="it.rank">
-                    <div class="rank-row" :class="{ top3: Number(it.rank) <= 3, player: it._player }">
+                  <template v-for="it in RANK_BOARDS[store.rankIndex].items" :key="it.rank">
+                    <div class="rank-row" :class="{ top3: Number(it.rank) <= 3 }">
                       <span class="ri-rank" :class="'r' + it.rank">{{ it.rank }}</span>
                       <span class="ri-name">{{ it.name }}</span>
                       <span class="ri-lv">{{ it.lv }}</span>
                       <span class="ri-team">{{ it.team }}</span>
                     </div>
                   </template>
+                  <p class="rank-note">第49季中期结算前沿用第48季终榜。个人名次以存档为准，仅本人可见。</p>
                 </div>
               </div>
             </template>
@@ -380,11 +401,14 @@
                 <div v-if="store.influenceError" class="refresh-err">{{ store.influenceError }}</div>
                 <div v-if="store.influenceEvents.length > 0" class="influence-panel">
                   <div class="infl-title">
-                    <span>📰 玩家影响事件</span><button class="infl-clear" @click="store.clearInfluence()">清除</button>
+                    <span>📰 玩家影响事件</span><button class="infl-clear" @click="store.clearInfluence()">清空全部</button>
                   </div>
                   <div v-for="(ev, ei) in store.influenceEvents" :key="ei" class="infl-item">
                     <span class="infl-dot">●</span><span class="infl-text">{{ ev.event }}</span
                     ><span class="infl-impact">{{ ev.impact }}</span>
+                    <button class="infl-clear" :aria-label="'删除影响事件 ' + (ei + 1)" @click="store.removeInfluence(ei)">
+                      删除
+                    </button>
                   </div>
                   <div class="infl-hint">这些大事会在刷新时融入论坛帖子</div>
                 </div>
@@ -399,7 +423,7 @@
                   @click="openThread(t)"
                 >
                   <div class="tc-top">
-                    <span class="tc-title">{{ t.title }}</span
+                    <span class="tc-title">{{ t.tag ? '【' + t.tag + '】' : '' }}{{ t.title }}</span
                     ><span class="tc-replies">{{ t.replies }}回</span>
                   </div>
                   <div class="tc-preview">{{ t.preview }}</div>
@@ -407,7 +431,7 @@
                     <span>{{ t.author }}</span
                     ><span>{{ t.time }}</span>
                   </div>
-                  <div class="tc-hot">
+                  <div v-if="t.hotComment" class="tc-hot">
                     <span class="hot-label">🔥</span><span class="hot-author">{{ t.hotAuthor }}</span
                     >: {{ t.hotComment }} <span class="hot-likes">👍{{ t.hotLikes }}</span>
                   </div>
@@ -415,7 +439,16 @@
                 <div v-if="sectionThreads.length === 0" class="empty-msg">暂无帖子 · 点击「刷新」由AI生成</div>
               </div>
               <div class="post-bar">
-                <button class="post-btn" @click="showPostDialog = true">✏️ 发帖</button>
+                <label class="player-toggle" title="刷新时前两条必须讨论玩家，随当前聊天保存">
+                  <input
+                    type="checkbox"
+                    v-model="store.requirePlayerPosts"
+                    :disabled="!store.ready || store.refreshing"
+                  />
+                  必含玩家帖
+                </label>
+                <button class="post-btn" @click="openForumStyle">✍️ 文风{{ store.settings.forumStylePrompt ? '*' : '' }}</button>
+                <button class="post-btn" :disabled="!store.ready" @click="showPostDialog = true">✏️ 发帖</button>
               </div>
             </template>
           </template>
@@ -426,7 +459,7 @@
               <div class="gen-spinner"></div>
               <span>AI 生成帖子内容...</span>
             </div>
-            <div v-else-if="store.lastError && activeThread" class="refresh-err">
+            <div v-else-if="store.lastError && !activeThread.posts?.length" class="refresh-err">
               {{ store.lastError }} <button class="retry-link" @click="openThread(activeThread)">重试</button>
             </div>
             <template v-else>
@@ -445,7 +478,8 @@
                   <div class="dp-content">{{ p.content }}</div>
                 </div>
               </div>
-              <div class="reply-bar">
+              <div v-if="store.lastError" class="refresh-err">{{ store.lastError }}</div>
+              <div v-if="activeThread.posts?.length" class="reply-bar">
                 <span v-if="store.replying" class="reply-wait">AI 回复中...</span>
                 <input
                   v-model="replyDraft"
@@ -461,10 +495,40 @@
             </template>
           </template>
 
+          <div v-if="showForumStyle" class="dialog-mask" @click.self="showForumStyle = false">
+            <div class="dialog-box forum-style">
+              <div class="dialog-title">✍️ 帖子文风</div>
+              <div class="dialog-body">所有聊天共享。选择预设后可继续编辑，留空使用默认贴吧风格。</div>
+              <select
+                class="dialog-input single"
+                aria-label="文风预设"
+                :value="FORUM_STYLES.findIndex(p => p.text === styleDraft)"
+                @change="styleDraft = FORUM_STYLES[Number(($event.target as HTMLSelectElement).value)].text"
+              >
+                <option disabled value="-1">自定义</option>
+                <option v-for="(preset, i) in FORUM_STYLES" :key="preset.label" :value="i">{{ preset.label }}</option>
+              </select>
+              <textarea
+                v-model="styleDraft"
+                class="dialog-input"
+                aria-label="论坛文风提示词"
+                rows="8"
+                :maxlength="STYLE_LIMIT"
+                placeholder="输入自定义论坛文风提示词…"
+              ></textarea>
+              <div class="dialog-btns">
+                <button class="dialog-btn cancel" @click="styleDraft = FORUM_STYLES[0].text">恢复默认</button>
+                <button class="dialog-btn cancel" @click="showForumStyle = false">取消</button>
+                <button class="dialog-btn confirm" @click="saveForumStyle">保存</button>
+              </div>
+            </div>
+          </div>
+
           <!-- 发帖对话框 -->
           <div v-if="showPostDialog" class="dialog-mask" @click.self="showPostDialog = false">
             <div class="dialog-box">
               <div class="dialog-title">发帖 · {{ sectionName }}</div>
+              <div v-if="store.storageError" class="refresh-err">{{ store.storageError }}</div>
               <input v-model="postTitle" class="dialog-input single" placeholder="标题..." maxlength="40" />
               <textarea v-model="postContent" class="dialog-input" placeholder="正文..." rows="4"></textarea>
               <div class="dialog-btns">
@@ -1618,11 +1682,49 @@
             <div v-if="playerCycleLabel" class="roll-cycle">{{ playerCycleLabel }}</div>
 
             <div class="roll-mode-tabs">
-              <button class="roll-mode-tab" :class="{ active: rollMode === 'random' }" @click="rollMode = 'random'">
-                🎲 随机掷骰
+              <button class="roll-mode-tab" :class="{ active: rollMode === 'random' }" @click="onSelectRollMode('random')">
+                🎲 途径一·随机
               </button>
-              <button class="roll-mode-tab" :class="{ active: rollMode === 'custom' }" @click="rollMode = 'custom'">
+              <button
+                class="roll-mode-tab"
+                :class="{ active: rollMode === 'threeChoice' }"
+                @click="onSelectRollMode('threeChoice')"
+              >
+                🃏 途径二·三选一
+              </button>
+              <button
+                class="roll-mode-tab"
+                :class="{ active: rollMode === 'oldDungeon' }"
+                @click="onSelectRollMode('oldDungeon')"
+              >
+                🕰️ 途径三·旧本
+              </button>
+              <button
+                class="roll-mode-tab"
+                :class="{ active: rollMode === 'freeText' }"
+                @click="onSelectRollMode('freeText')"
+              >
+                📝 途径四·文本
+              </button>
+              <button class="roll-mode-tab" :class="{ active: rollMode === 'custom' }" @click="onSelectRollMode('custom')">
                 ✍️ 自选生成
+              </button>
+            </div>
+
+            <div class="roll-tools">
+              <button
+                class="roll-tool-btn"
+                :disabled="dungeonGenStore.rolling || dungeonGenStore.generating || dungeonGenStore.drawingThree"
+                @click="onResetDungeonOptions"
+              >
+                🔄 重置当前选项
+              </button>
+              <button
+                class="roll-tool-btn danger"
+                :disabled="dungeonGenStore.rolledDungeons.length === 0 || dungeonGenStore.writingEnemies"
+                @click="dungeonGenStore.clearAllHistory()"
+              >
+                🗑️ 清除全部历史 ({{ dungeonGenStore.rolledDungeons.length }})
               </button>
             </div>
 
@@ -1631,6 +1733,181 @@
                 生成规则：{{ dungeonGenStore.dungeonRuleConfig.mode === 'tagged' ? '新版·带标签' : '旧版' }} ⇄
               </button>
               <div class="set-hint">切换规则或关闭模块后，下一次掷骰生效；已有记录保留其掷骰时的规则版本。</div>
+            </div>
+
+            <!-- 途径二：世界调度·三选一 -->
+            <div v-if="rollMode === 'threeChoice'" class="route-panel">
+              <div class="route-head">
+                <span class="route-meta-line">
+                  第 {{ dungeonGenStore.routeMeta.副本周期 }} 周期 · {{ dungeonGenStore.routeMeta.军衔 }} · 本次费用：{{
+                    dungeonGenStore.t3NextCost === 0 ? '0 UP（少校及以上本周期首次免费）' : '100 UP（正文扣除）'
+                  }}
+                </span>
+                <button
+                  class="retry-link"
+                  :disabled="dungeonGenStore.drawingThree"
+                  @click="dungeonGenStore.resetT3DrawCount()"
+                >
+                  重置本周期计数 ({{ dungeonGenStore.t3DrawCount }})
+                </button>
+              </div>
+              <button
+                class="roll-btn route-action-btn"
+                :disabled="dungeonGenStore.drawingThree || dungeonGenStore.generating"
+                @click="onDrawThreeOptions"
+              >
+                {{ dungeonGenStore.drawingThree ? '🃏 正在抽取 3 座候选世界...' : '🃏 小手机直出三选一' }}
+              </button>
+              <div v-if="dungeonGenStore.threeChoiceSlots.length" class="t3-list">
+                <div v-for="(slot, idx) in dungeonGenStore.threeChoiceSlots" :key="slot.编号" class="t3-card">
+                  <div class="t3-head">
+                    <span class="t3-num">候选 {{ slot.编号 }}</span>
+                    <span class="t3-type">【{{ slot.build.副本类型 }}】</span>
+                    <span class="t3-src">{{ slot.副本来源 }}</span>
+                  </div>
+                  <div class="t3-tags">
+                    主标签：{{ slot.build.核心特色标签 || '—' }} · 副模块：{{ slot.build.副模块 || '—' }} · 限时：{{
+                      dungeonRuleTimeText(slot.build)
+                    }} · 人数：{{ slot.build.契约者人数 || '—' }}
+                  </div>
+                  <div class="t3-period">切入时段：{{ slot.切入时段 }}</div>
+                  <div class="t3-summary">{{ slot.背景梗概 }}</div>
+                  <div class="cp-field">
+                    <span class="cp-label">世界观名</span>
+                    <input
+                      v-model="t3EditedNames[idx]"
+                      class="cp-input"
+                      placeholder="可微调世界观名"
+                      maxlength="40"
+                    />
+                  </div>
+                  <button
+                    class="confirm-btn t3-pick-btn"
+                    :disabled="dungeonGenStore.rolling || dungeonGenStore.generating"
+                    @click="onSelectThreeOption(idx)"
+                  >
+                    ✅ 锚定此世界并掷奖励骰
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 途径三：旧本衍生线 -->
+            <div v-if="rollMode === 'oldDungeon'" class="route-panel">
+              <div class="route-head">
+                <span class="route-meta-line">
+                  阶位：{{ dungeonGenStore.routeMeta.阶位 }}（×{{ dungeonGenStore.routeMeta.阶位系数 }}）· 应付：{{
+                    dungeonGenStore.routeMeta.旧本费用
+                  }} UP（正文扣除）· 现有 {{ dungeonGenStore.routeMeta.当前UP }} UP
+                </span>
+                <button class="retry-link" @click="dungeonGenStore.refreshRouteMeta()">🔄 刷新档案</button>
+              </div>
+              <div class="set-hint">
+                自动关闭底色与局势模块，仅保留「副本类型 / 时间限制 / 队友标签 / 契约者人数」，承接上次结局展开衍生篇章。
+              </div>
+              <div v-if="dungeonGenStore.routeMeta.副本经历.length" class="old-list">
+                <div
+                  v-for="past in dungeonGenStore.routeMeta.副本经历"
+                  :key="past.名称"
+                  class="old-item"
+                  :class="{ active: oldDungeonName === past.名称 }"
+                  @click="oldDungeonName = past.名称"
+                >
+                  <div class="old-item-top">
+                    <span class="old-item-name">{{ past.名称 }}</span>
+                    <span v-if="past.评价等级" class="old-item-rank">{{ past.评价等级 }}</span>
+                  </div>
+                  <div v-if="past.简要说明" class="old-item-desc">{{ past.简要说明 }}</div>
+                </div>
+              </div>
+              <div v-else class="set-hint">存档中暂无副本经历记录，可在下方手动输入旧本名。</div>
+              <div class="cp-field">
+                <span class="cp-label">旧本名称</span>
+                <input
+                  v-model="oldDungeonName"
+                  class="cp-input"
+                  placeholder="点击上方过往经历或手填旧本名"
+                  maxlength="40"
+                />
+              </div>
+              <div class="cp-field">
+                <span class="cp-label">切入方向</span>
+                <input
+                  v-model="oldDungeonDirection"
+                  class="cp-input"
+                  placeholder="可选：回归时间点、因果承接或衍生方向"
+                  maxlength="120"
+                />
+              </div>
+              <div class="cp-field">
+                <span class="cp-label">契约者人数</span>
+                <select v-model="oldContractorCount" class="cp-select">
+                  <option value="8人">8人（默认）</option>
+                  <option value="7人">7人</option>
+                  <option value="6人">6人</option>
+                  <option value="5人">5人</option>
+                  <option value="4人">4人</option>
+                  <option value="">🎲 随机 (1d5+3)</option>
+                </select>
+              </div>
+              <div class="cp-field">
+                <span class="cp-label">同场对象</span>
+                <input
+                  v-model="oldTargetName"
+                  class="cp-input"
+                  placeholder="可选：指定同场榜单/世界书人物，多人用顿号分隔"
+                  maxlength="60"
+                />
+              </div>
+              <div v-if="oldTargetName.trim()" class="cp-field">
+                <span class="cp-label">互动关系</span>
+                <select v-model="oldTargetRelation" class="cp-select">
+                  <option v-for="rel in SAME_SESSION_RELATIONS" :key="rel" :value="rel">{{ rel }}</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- 途径四：自由文本模式 -->
+            <div v-if="rollMode === 'freeText'" class="route-panel">
+              <div class="route-head">
+                <span class="route-meta-line">直接输入自定义副本设定文本，以文本为核心依据生成完整副本</span>
+                <button class="retry-link" :disabled="!freeTextInput" @click="freeTextInput = ''">清空文本</button>
+              </div>
+              <div class="set-hint">
+                仅保留「副本类型 / 时间限制 / 队友标签 / 契约者人数」；下方动态事件 / 阵营偏向 / 同人契约者均可自由勾选。
+              </div>
+              <textarea
+                v-model="freeTextInput"
+                class="free-textarea"
+                rows="5"
+                placeholder="粘贴或撰写你的副本世界观、时间点、剧情设定、任务方向或指定角色..."
+              ></textarea>
+              <div class="cp-field">
+                <span class="cp-label">契约者人数</span>
+                <select v-model="freeContractorCount" class="cp-select">
+                  <option value="8人">8人（默认）</option>
+                  <option value="7人">7人</option>
+                  <option value="6人">6人</option>
+                  <option value="5人">5人</option>
+                  <option value="4人">4人</option>
+                  <option value="">🎲 随机 (1d5+3)</option>
+                </select>
+              </div>
+              <div class="cp-field">
+                <span class="cp-label">同场对象</span>
+                <input
+                  v-model="freeTargetName"
+                  class="cp-input"
+                  placeholder="可选：指定同场榜单/世界书人物，多人用顿号分隔"
+                  maxlength="60"
+                />
+              </div>
+              <div v-if="freeTargetName.trim()" class="cp-field">
+                <span class="cp-label">互动关系</span>
+                <select v-model="freeTargetRelation" class="cp-select">
+                  <option v-for="rel in SAME_SESSION_RELATIONS" :key="rel" :value="rel">{{ rel }}</option>
+                </select>
+              </div>
             </div>
 
             <div v-if="rollMode === 'custom'" class="custom-panel">
@@ -1657,9 +1934,24 @@
                 <input
                   v-model="customMateNames"
                   class="cp-input"
-                  placeholder="具体人物，如：刻晴、甘雨（留空则自动匹配）"
+                  placeholder="具体人物，如：刻晴、甘雨（先包含指定人物，其余名额仍补足）"
                   maxlength="60"
                 />
+              </div>
+              <div class="cp-field">
+                <span class="cp-label">同场对象</span>
+                <input
+                  v-model="customTargetName"
+                  class="cp-input"
+                  placeholder="可选：指定同场榜单/世界书人物，多人用顿号分隔"
+                  maxlength="60"
+                />
+              </div>
+              <div v-if="customTargetName.trim()" class="cp-field">
+                <span class="cp-label">互动关系</span>
+                <select v-model="customTargetRelation" class="cp-select">
+                  <option v-for="rel in SAME_SESSION_RELATIONS" :key="rel" :value="rel">{{ rel }}</option>
+                </select>
               </div>
               <div v-for="opt in customOptions" :key="opt.key" class="cp-field">
                 <span class="cp-label">{{ opt.label }}</span>
@@ -1711,11 +2003,22 @@
             </div>
 
             <button
+              v-if="rollMode !== 'threeChoice'"
               class="roll-btn"
               :disabled="dungeonGenStore.rolling || dungeonGenStore.generating"
               @click="onRollClick"
             >
-              {{ dungeonGenStore.rolling ? '掷骰中...' : rollMode === 'random' ? '🎲 掷骰' : '🎲 按自选条件掷骰' }}
+              {{
+                dungeonGenStore.rolling
+                  ? '掷骰中...'
+                  : rollMode === 'random'
+                    ? '🎲 掷骰'
+                    : rollMode === 'oldDungeon'
+                      ? '🕰️ 锁定旧本并掷骰'
+                      : rollMode === 'freeText'
+                        ? '🎲 锁定文本并掷骰'
+                        : '🎲 按自选条件掷骰'
+              }}
             </button>
 
             <template v-if="dungeonGenStore.current">
@@ -1747,6 +2050,29 @@
                 </div>
                 <div v-if="dungeonGenStore.current.customWorld" class="cp-world-badge">
                   指定世界观：《{{ dungeonGenStore.current.customWorld }}》
+                </div>
+                <div v-if="dungeonGenStore.current.同场目标?.名称" class="cp-world-badge">
+                  同场对象：{{ dungeonGenStore.current.同场目标.名称 }}（{{ dungeonGenStore.current.同场目标.关系 }}）
+                </div>
+                <div v-if="dungeonGenStore.current.rosterWarnings?.length" class="set-hint set-hint-inset">
+                  ⚠️ {{ dungeonGenStore.current.rosterWarnings.join('；') }}
+                </div>
+                <div v-if="dungeonGenStore.current.途径信息" class="route-badge">
+                  <span>调度途径：{{ dungeonGenStore.current.途径信息.途径名 }}</span>
+                  <span> · {{ dungeonGenStore.current.途径信息.费用说明 }}</span>
+                  <div v-if="dungeonGenStore.current.途径信息.三选一简报?.切入时段" class="route-badge-sub">
+                    切入时段：{{ dungeonGenStore.current.途径信息.三选一简报.切入时段 }}
+                  </div>
+                  <div v-if="dungeonGenStore.current.途径信息.旧本信息?.切入说明" class="route-badge-sub">
+                    回归方向：{{ dungeonGenStore.current.途径信息.旧本信息.切入说明 }}
+                  </div>
+                </div>
+                <div v-if="dungeonGenStore.current.途径信息?.自由文本" class="free-preview">
+                  自由文本预览：{{
+                    dungeonGenStore.current.途径信息.自由文本.length > 180
+                      ? dungeonGenStore.current.途径信息.自由文本.slice(0, 180) + '…'
+                      : dungeonGenStore.current.途径信息.自由文本
+                  }}
                 </div>
               </div>
               <div class="roll-section">
@@ -1950,8 +2276,17 @@
                 </div>
               </div>
 
-              <div v-if="dungeonGenStore.rolledDungeons.length > 1" class="roll-section">
-                <div class="roll-section-title">历史记录</div>
+              <div v-if="dungeonGenStore.rolledDungeons.length > 0" class="roll-section">
+                <div class="roll-section-title hist-head">
+                  <span>历史记录 ({{ dungeonGenStore.rolledDungeons.length }})</span>
+                  <button
+                    class="retry-link"
+                    :disabled="dungeonGenStore.writingEnemies"
+                    @click="dungeonGenStore.clearAllHistory()"
+                  >
+                    一键清除全部
+                  </button>
+                </div>
                 <div
                   v-for="d in dungeonGenStore.rolledDungeons"
                   :key="d.id"
@@ -2000,7 +2335,7 @@
 
             <template v-if="!settlementStore.settlement">
               <div class="set-hint">
-                结算分两步。第一步（评价等级、资格分、资源清单）由脚本直接读变量里任务的「状态」算出，
+                结算分两步。第一步（评价等级、资格分、资源清单）由脚本直接读变量里任务状态、成就星级和主线说明中的战绩、表现标记算出，
                 <b>不发任何 AI 请求</b>；第二步是单独一个按钮，只为「生成物品」调用 AI。
                 确认写入前不会改动任何变量。
               </div>
@@ -2039,11 +2374,17 @@
               <div class="settlement-scores">
                 <div class="ss-title">阶段一 · 资源清单（脚本算好, 与写入同源）</div>
                 <div class="ss-row">
-                  <span>评价倍率 × CR奖励倍率 × 位阶修正</span
+                  <span>评价倍率 × CR奖励倍率</span
                   ><span
                     >×{{ settlementStore.settlement.计算结果.评价倍率 }} ×
-                    {{ Math.round(settlementStore.settlement.计算结果.CR奖励倍率 * 100) }}% ×
-                    {{ settlementStore.settlement.计算结果.位阶修正 }}</span
+                    {{ Math.round(settlementStore.settlement.计算结果.CR奖励倍率 * 100) }}%</span
+                  >
+                </div>
+                <div class="ss-row">
+                  <span>EXP 位阶修正 / UP 阶位系数 K</span
+                  ><span
+                    >×{{ settlementStore.settlement.计算结果.位阶修正 }} /
+                    ×{{ settlementStore.settlement.计算结果.位阶修正 ** 2 }}</span
                   >
                 </div>
                 <div class="ss-row">
@@ -2102,18 +2443,14 @@
                   <span>CR变动 / 更新后CR</span
                   ><span
                     >{{ settlementStore.settlement.计算结果.CR变动 === 0 ? '不变' : (settlementStore.settlement.计算结果.CR变动 > 0 ? '+' : '') + settlementStore.settlement.计算结果.CR变动 }} →
-                    {{ settlementStore.settlement.计算结果.更新后CR }}</span
+                    {{ settlementStore.settlement.计算结果.更新后CR.toFixed(1) }}</span
                   >
                 </div>
                 <div class="ss-row">
-                  <span>副本周期（+1）</span><span>{{ settlementStore.settlement.计算结果.新周期 }}</span>
+                  <span>日历周期（离本前不推进）</span><span>{{ settlementStore.settlement.计算结果.新周期 }}</span>
                 </div>
                 <div class="ss-row ss-row-wrap">
-                  <span>现实日期（按副本天数推）</span
-                  ><span>{{
-                    settlementStore.settlement.计算结果.新现实日期 ||
-                    settlementStore.settlement.快照.当前现实日期 + '（格式无法识别, 本次未更新）'
-                  }}</span>
+                  <span>现实日期（离本时折算）</span><span>{{ settlementStore.settlement.快照.当前现实日期 }}</span>
                 </div>
               </div>
 
@@ -2184,8 +2521,7 @@
                 </div>
 
                 <div class="set-hint">
-                  面板的「称号获得 / 称号效果 / 史诗记录」留空是正常的: 称号与副本经历不再由脚本写进存档,
-                  改由正文 AI 在结算写入后补写（点「填入输入框」给的提示词会让它按本次表现生成并写入变量）。
+                  结算会登记赛果。点「填入输入框」可让正文 AI 补充史诗总结，A/S 评价还可获得称号。
                 </div>
               </template>
               <div v-else class="set-hint">
@@ -2255,13 +2591,13 @@
               </div>
               <div v-else-if="settlementStore.settlement.写入完成" class="set-hint">
                 ✓
-                本次结算已写入存档。点「填入输入框」把玩家送进回廊的结算空间（只填入、不发送）。重复写入会让数值翻倍，重掷/确认入口已锁住。
+                已发奖并标记本场已结。可点「填入输入框」继续叙事，选择离本或付费滞留。
               </div>
               <div v-else-if="settlementStore.settlement.掉落物品 === null" class="set-hint settle-warn">
                 ⚠ 阶段一已经算完（上面的数与写进存档的完全同源）。点「生成物品」补出掉落清单后才能「确认结算」——
-                写入会清空副本资料且不可撤销，而物品清单必须一并写进去。
+                本场奖励只能提交一次，物品清单必须一并写入。
               </div>
-              <div v-else class="set-hint settle-warn">⚠ 确认后会写入存档并清空副本资料，不可撤销</div>
+              <div v-else class="set-hint settle-warn">⚠ 确认后立即发奖，实际离本时清理副本资料。</div>
             </template>
           </div>
 
@@ -2398,12 +2734,13 @@
             <div v-for="mod in editModules" :key="mod.key" class="set-block edit-module">
               <div class="set-label">{{ mod.label }}</div>
               <EditableObject
+                ref="editors"
                 :value="workshopStore.mySave.契约者[mod.key]"
                 @update:value="v => (workshopStore.mySave.契约者[mod.key] = v)"
               />
             </div>
             <div class="set-row arena-actions" style="margin-top: 12px">
-              <button class="fab-btn arena-dl" @click="workshopStore.downloadMySave()">校验并下载</button>
+              <button class="fab-btn arena-dl" @click="downloadEditedSave">校验并下载</button>
             </div>
           </div>
         </div>
@@ -2492,6 +2829,8 @@
           <RankView @close="goDesktop" />
         </div>
 
+        <TimelineView v-if="currentView === 'timeline'" :story-date="idle.storyDate" @close="goDesktop" />
+        <MapView v-if="currentView === 'map'" @close="goDesktop" />
         <!-- ============ GALLERY（角色图鉴） ============ -->
         <div v-if="currentView === 'gallery'" class="app-page">
           <GalleryView @close="goDesktop" />
@@ -2527,6 +2866,7 @@ import {
   useDungeonGenStore,
   useSettlementStore,
 } from './store';
+import { FORUM_STYLES, STYLE_LIMIT } from './forumPrompts';
 import {
   SECTIONS,
   RANK_BOARDS,
@@ -2555,8 +2895,8 @@ import {
   归一位阶,
   type BuildOverrides,
 } from './dice';
-import { ALIGNMENTS, CURRENCY_PER_UP } from './dungeonRules';
-import { clamp固有角色等级 } from './dungeonRules';
+import { ALIGNMENTS, CURRENCY_PER_UP, clamp固有角色等级, type DungeonRouteKey } from './dungeonRules';
+import { SAME_SESSION_RELATIONS, type SameSessionRelation } from './dungeonTarget';
 import { 剥离成就前缀 } from './achievementText';
 import {
   dungeonRuleConfigFromRecord,
@@ -2567,9 +2907,11 @@ import {
   type DungeonRuleFieldKey,
 } from './dungeonTagged';
 import { mountStatusbar } from './statusbar/core';
-import { syncMvuAutoCalc } from './statusbar/autoCalc';
+import { subscribeAutoCalc, syncMvuAutoCalc } from './statusbar/autoCalc';
 import { readLatestValidMvuData } from './mvuRead';
 import { mountImprint } from './imprint/mount';
+import MapView from './map/MapView.vue';
+import TimelineView from './timeline/TimelineView.vue';
 import { copyText } from './clipboard';
 import {
   type PanelPos,
@@ -2653,12 +2995,23 @@ function isMobileLayout(): boolean {
 // ============ 状态 ============
 const expanded = ref(false);
 const currentView = ref<
-  'desktop' | 'forum' | 'settings' | 'career' | 'dungeon' | 'arena' | 'dungeonRoll' | 'settlement' | 'statusbar' | 'imprint' | 'market' | 'crafting' | 'gallery'
+  'desktop' | 'forum' | 'settings' | 'career' | 'dungeon' | 'arena' | 'dungeonRoll' | 'settlement' | 'statusbar' | 'imprint' | 'market' | 'crafting' | 'gallery' | 'map' | 'timeline'
 >('desktop');
 const isWidePanel = computed(() => currentView.value === 'statusbar' || currentView.value === 'imprint');
 const isMobileView = ref(isMobileLayout());
 const settingsPage = ref('');
-const activeThread = ref<ForumThread | null>(null);
+const activeThreadId = ref<number | null>(null);
+const activeThread = computed(() => store.threads.find(t => t.id === activeThreadId.value));
+const showForumStyle = ref(false);
+const styleDraft = ref('');
+function openForumStyle() {
+  styleDraft.value = store.settings.forumStylePrompt || FORUM_STYLES[0].text;
+  showForumStyle.value = true;
+}
+function saveForumStyle() {
+  store.setForumStyle(styleDraft.value);
+  showForumStyle.value = false;
+}
 const desktopPage = ref(0);
 const replyDraft = ref('');
 const showPostDialog = ref(false);
@@ -2764,6 +3117,7 @@ onUnmounted(teardownImprint);
 
 // ============ 桌面待机铭牌 ============
 const idle = reactive({
+  storyDate: '',
   name: '---',
   lv: 1,
   tier: '一阶',
@@ -2779,11 +3133,13 @@ const idleHpPct = computed(() => Math.min((idle.hpCur / Math.max(idle.hpMax, 1))
 const idleMpPct = computed(() => Math.min((idle.mpCur / Math.max(idle.mpMax, 1)) * 100, 100));
 const idleSpPct = computed(() => Math.min((idle.spCur / Math.max(idle.spMax, 1)) * 100, 100));
 function refreshIdle() {
+  idle.storyDate = '';
   try {
     if (typeof Mvu === 'undefined') return;
     const { data } = readLatestValidMvuData();
     const c = data?.stat_data?.契约者;
     if (!c) return;
+    idle.storyDate = String(c.当前时间?.现实日期 ?? '');
     idle.name = c.头部?.姓名 ?? '---';
     idle.lv = Number(c.头部?.等级) || 1;
     idle.tier = c.头部?.阶位 ?? '一阶';
@@ -2805,8 +3161,8 @@ watch(expanded, v => {
 
 // 待机铭牌吃 MVU 角色数据（姓名/等级/阶位/军衔/HP/MP/SP）。原先只在挂载与手机展开时刷一次，
 // 玩一轮正文后桌面就是旧快照、得重载手机才刷新。这里补一条外壳级 MVU 订阅，随变量更新实时重读。
-// 与状态栏自带的监听互不冲突：状态栏那条负责「重算+门控写回」，这条只是只读刷新桌面显示。
-let idleMvuListener: EventOnReturn | undefined;
+// 与状态栏共用一次代算和写回。
+let idleMvuListener: ReturnType<typeof subscribeAutoCalc> | undefined;
 let idleExtraListeners: EventOnReturn[] = [];
 function stopIdleListeners() {
   idleMvuListener?.stop();
@@ -2820,16 +3176,13 @@ async function bindIdleMvu() {
     await syncMvuAutoCalc();
     refreshIdle();
     stopIdleListeners();
-    idleMvuListener = eventOn(Mvu.events.VARIABLE_UPDATE_ENDED, async (vars: any) => {
-      await syncMvuAutoCalc(vars);
-      refreshIdle();
-    });
+    const refreshIfExpanded = () => {
+      if (expanded.value) refreshIdle();
+    };
+    idleMvuListener = subscribeAutoCalc(refreshIfExpanded);
     if (typeof tavern_events !== 'undefined') {
       if (tavern_events.MESSAGE_RECEIVED) {
-        idleExtraListeners.push(eventOn(tavern_events.MESSAGE_RECEIVED, () => refreshIdle()));
-      }
-      if (tavern_events.CHAT_CHANGED) {
-        idleExtraListeners.push(eventOn(tavern_events.CHAT_CHANGED, () => refreshIdle()));
+        idleExtraListeners.push(eventOn(tavern_events.MESSAGE_RECEIVED, refreshIfExpanded));
       }
     }
   } catch (e) {
@@ -2870,7 +3223,6 @@ async function onRemoveContract(name: string) {
 
 // ============ 副本生成 ============
 const playerCycle = ref<number>(1);
-// 注: 不能叫 playerTier —— 该名已被下方排行榜的 computed 占用
 const playerTierName = ref<string>('一阶');
 /**
  * 本轮是否晋升试炼 —— 读条目上**掷骰时**记下的快照。
@@ -2919,6 +3271,8 @@ function openDungeonRoll() {
   syncSwitchesFromCurrent();
   // 规则偏好跟聊天走: 换聊天后首屏必须显示该聊天的真实设置（否则切换方向会反）
   dungeonGenStore.refreshDungeonRuleConfig();
+  dungeonGenStore.refreshRouteMeta();
+  dungeonGenStore.syncModeRuleState(rollMode.value);
 }
 
 function openMarket() {
@@ -2987,11 +3341,23 @@ async function openExchange() {
   toastr.warning('交易所脚本未加载：请在酒馆助手的脚本库里确认「回廊交易所」已安装并启用（控制台应有 [wxhl-cg] 已加载 横幅）');
 }
 
-// ============ 副本生成 · 自选模式 ============
-const rollMode = ref<'random' | 'custom'>('random');
+// ============ 副本生成 · 四途径与自选模式 ============
+const rollMode = ref<DungeonRouteKey>('random');
 const customWorld = ref('');
 const customMateWorld = ref('');
 const customMateNames = ref('');
+const customTargetName = ref('');
+const customTargetRelation = ref<SameSessionRelation>('竞技');
+const oldDungeonName = ref('');
+const oldDungeonDirection = ref('');
+const oldContractorCount = ref('8人');
+const oldTargetName = ref('');
+const oldTargetRelation = ref<SameSessionRelation>('竞技');
+const freeTextInput = ref('');
+const freeContractorCount = ref('8人');
+const freeTargetName = ref('');
+const freeTargetRelation = ref<SameSessionRelation>('竞技');
+const t3EditedNames = ref<string[]>(['', '', '']);
 /** 每轮单独选: 是否额外匹配 1 名同人契约者（11.1 起一开始就能关掉, 无 CR 门控） */
 const mateEnabled = ref(false);
 const mateGender = ref<'男' | '女' | '不限'>('不限');
@@ -3002,9 +3368,77 @@ const customPicks = ref<Record<string, string>>({
   媒介来源: '',
   来源地域: '',
   核心特色标签: '',
+  副标签: '',
   队友标签: '',
   副模块: '',
+  契约者人数: '',
 });
+
+watch(
+  () => dungeonGenStore.threeChoiceSlots,
+  slots => {
+    t3EditedNames.value = slots.map(s => s.世界观名);
+  },
+  { deep: true },
+);
+
+function resetCustomPicks() {
+  customPicks.value = {
+    题材大类: '',
+    媒介来源: '',
+    来源地域: '',
+    核心特色标签: '',
+    副标签: '',
+    队友标签: '',
+    副模块: '',
+    契约者人数: '',
+  };
+}
+
+watch(
+  () => dungeonGenStore.dungeonRuleConfig.mode,
+  () => {
+    resetCustomPicks();
+  },
+);
+
+function onSelectRollMode(mode: DungeonRouteKey) {
+  rollMode.value = mode;
+  dungeonGenStore.lastError = '';
+  dungeonGenStore.syncModeRuleState(mode);
+  if (mode === 'threeChoice' || mode === 'oldDungeon') {
+    dungeonGenStore.refreshRouteMeta();
+  }
+}
+
+function onResetDungeonOptions() {
+  customWorld.value = '';
+  customMateWorld.value = '';
+  customMateNames.value = '';
+  customTargetName.value = '';
+  customTargetRelation.value = '竞技';
+  oldDungeonName.value = '';
+  oldDungeonDirection.value = '';
+  oldContractorCount.value = '8人';
+  oldTargetName.value = '';
+  oldTargetRelation.value = '竞技';
+  freeTextInput.value = '';
+  freeContractorCount.value = '8人';
+  freeTargetName.value = '';
+  freeTargetRelation.value = '竞技';
+  t3EditedNames.value = ['', '', ''];
+  resetCustomPicks();
+  dungeonGenStore.resetDungeonConfig(rollMode.value);
+}
+
+async function onDrawThreeOptions() {
+  await dungeonGenStore.drawThreeOptions();
+}
+
+function onSelectThreeOption(idx: number) {
+  const 同人 = { 开关: mateEnabled.value, 性别: mateGender.value };
+  dungeonGenStore.selectThreeOption(idx, t3EditedNames.value[idx], 同人, eventEnabled.value);
+}
 /**
  * 自选下拉: 字段与取值随规则版本变化。
  * 11.1 起两模式基础骰一致（题材 D13 / 媒介 D21 / 来源地域 D12，废时代背景骰）;
@@ -3030,6 +3464,7 @@ const 规则记录标签到字段键: Record<string, DungeonRuleFieldKey> = {
   副模块: '副模块',
   IP热度: 'IP热度',
   时间限制: '时间限制',
+  契约者人数: '契约者人数',
 };
 
 function ruleFieldKeyOf(标签: string): DungeonRuleFieldKey | null {
@@ -3093,13 +3528,40 @@ function onRollClick() {
     dungeonGenStore.doRoll(同人, eventEnabled.value);
     return;
   }
-  const overrides: BuildOverrides = {};
+  if (rollMode.value === 'oldDungeon') {
+    dungeonGenStore.lockOldDungeon(
+      oldDungeonName.value,
+      oldDungeonDirection.value,
+      oldContractorCount.value,
+      同人,
+      eventEnabled.value,
+      { 名称: oldTargetName.value, 关系: oldTargetRelation.value },
+    );
+    return;
+  }
+  if (rollMode.value === 'freeText') {
+    dungeonGenStore.doFreeTextRoll(
+      freeTextInput.value,
+      freeContractorCount.value,
+      同人,
+      eventEnabled.value,
+      { 名称: freeTargetName.value, 关系: freeTargetRelation.value },
+    );
+    return;
+  }
+  const overrides: Record<string, string> = {};
   for (const o of customOptions.value) {
     const v = customPicks.value[o.key];
-    if (v) overrides[o.key as keyof BuildOverrides] = v;
+    if (v) overrides[o.key] = v;
   }
   dungeonGenStore.doCustomRoll(
-    overrides, customWorld.value, customMateWorld.value, customMateNames.value, 同人, eventEnabled.value,
+    overrides as BuildOverrides,
+    customWorld.value,
+    customMateWorld.value,
+    customMateNames.value,
+    同人,
+    eventEnabled.value,
+    { 名称: customTargetName.value, 关系: customTargetRelation.value },
   );
 }
 async function onGenerateDungeon() {
@@ -3249,6 +3711,11 @@ async function onCopyEnemyPanel(文本: string) {
 }
 
 // ============ 构筑编辑 · 六字段模块 ============
+const editors = ref<{ flush: () => void }[]>([]);
+function downloadEditedSave() {
+  editors.value.forEach(editor => editor.flush());
+  return workshopStore.downloadMySave();
+}
 const editModules = [
   { key: '头部', label: '头部' },
   { key: '属性', label: '属性' },
@@ -3356,40 +3823,13 @@ const presetWallpapers = [
 
 const sectionThreads = computed(() => store.threads.filter(t => t.section === store.activeSection));
 const sectionName = computed(() => SECTIONS.find(s => s.key === store.activeSection)?.label || store.activeSection);
-const playerTier = computed(() => {
-  const pr = store.playerRank;
-  if (!pr) return -1;
-  const lv = Number(pr.lv);
-  if (lv <= 20) return 0;
-  if (lv <= 40) return 1;
-  if (lv <= 60) return 2;
-  if (lv <= 80) return 3;
-  return 4;
-});
-const rankedItems = computed(() => {
-  const board = RANK_BOARDS[store.rankIndex];
-  if (!store.playerRank || store.rankIndex !== playerTier.value)
-    return board.items.map((it, i) => ({ ...it, rank: String(i + 1) }));
-  const result: any[] = [];
-  const pr = store.playerRank;
-  let inserted = false;
-  for (let i = 0; i < 10; i++) {
-    const curRank = result.length + 1;
-    if (!inserted && pr.rank <= curRank) {
-      result.push({ rank: String(curRank), name: pr.name, lv: pr.lv, team: pr.team, _player: true });
-      inserted = true;
-    }
-    if (result.length < 10 && i < board.items.length) {
-      const src = board.items[i];
-      const r = result.length + 1;
-      if (r <= 10) result.push({ rank: String(r), name: src.name, lv: src.lv, team: src.team });
-    }
-  }
-  if (!inserted && result.length < 10) {
-    result.push({ rank: String(result.length + 1), name: pr.name, lv: pr.lv, team: pr.team, _player: true });
-  }
-  return result.slice(0, 10);
-});
+watch(
+  () => expanded.value && currentView.value === 'forum' && store.activeSection === 'rank',
+  visible => {
+    if (visible) store.refreshRankings();
+  },
+  { immediate: true },
+);
 const btnStyle = computed(() => ({ bottom: btnBottom.value + 'px', right: btnRight.value + 'px' }));
 
 // ============ 桌面端小手机展开窗口自由拖动 + 位置记忆 ============
@@ -3720,7 +4160,7 @@ function expand() {
     syncPanelPosition(true);
   }
   expanded.value = true;
-  store.init();
+  store.loadWorldbookList();
 }
 function collapse() {
   onPanelDragEnd();
@@ -3728,7 +4168,7 @@ function collapse() {
 }
 function openForum() {
   currentView.value = 'forum';
-  activeThread.value = null;
+  activeThreadId.value = null;
 }
 function openSettings() {
   currentView.value = 'settings';
@@ -3736,38 +4176,22 @@ function openSettings() {
 }
 function goDesktop() {
   currentView.value = 'desktop';
-  activeThread.value = null;
+  activeThreadId.value = null;
   settingsPage.value = '';
 }
 async function openThread(t: ForumThread) {
-  activeThread.value = t;
-  if (!t.posts || t.posts.length <= 1) {
+  if (activeThreadId.value !== t.id) replyDraft.value = '';
+  activeThreadId.value = t.id;
+  store.lastError = '';
+  if (!t.posts?.length) {
     await store.generateThreadDetail(t);
   }
 }
 async function sendReply() {
-  if (!replyDraft.value.trim() || !activeThread.value) return;
-  const n = new Date();
-  const time =
-    n.getMonth() +
-    1 +
-    '月' +
-    n.getDate() +
-    '日 ' +
-    String(n.getHours()).padStart(2, '0') +
-    ':' +
-    String(n.getMinutes()).padStart(2, '0');
-  activeThread.value.posts!.push({
-    id: Date.now(),
-    floor: activeThread.value.posts!.length + 1,
-    author: '我',
-    time,
-    content: replyDraft.value.trim(),
-    depth: 1,
-  });
-  activeThread.value.replies++;
+  const thread = activeThread.value;
+  if (!thread || store.replying || !store.addReply(thread, replyDraft.value)) return;
   replyDraft.value = '';
-  await store.generateReplies(activeThread.value);
+  await store.generateReplies(thread);
 }
 function toggleWb(name: string) {
   const i = store.settings.selectedWorldbooks.indexOf(name);
@@ -3920,10 +4344,13 @@ async function onExtractInfluence() {
 function onPost() {
   if (!postTitle.value.trim() || !postContent.value.trim() || !store.activeSection) return;
   const thread = store.createThread(store.activeSection, postTitle.value, postContent.value);
+  if (!thread) return;
   postTitle.value = '';
   postContent.value = '';
   showPostDialog.value = false;
-  activeThread.value = thread;
+  activeThreadId.value = thread.id;
+  replyDraft.value = '';
+  store.lastError = '';
 }
 function openCareer() {
   currentView.value = 'career';
@@ -4126,6 +4553,13 @@ function onResize() {
   }
 }
 onMounted(() => {
+  store.init(() => {
+    activeThreadId.value = null;
+    replyDraft.value = postTitle.value = postContent.value = styleDraft.value = '';
+    showPostDialog.value = showForumStyle.value = false;
+    lastErrorSection.value = '';
+    refreshIdle();
+  });
   isMobileView.value = isMobileLayout();
   loadPos();
   tick();
@@ -4139,6 +4573,7 @@ onMounted(() => {
   } catch (_) {}
 });
 onUnmounted(() => {
+  store.disposeForum();
   onPanelDragEnd();
   window.clearInterval(clockTimer);
   window.removeEventListener('resize', onResize);
@@ -4659,6 +5094,14 @@ onUnmounted(() => {
   background: linear-gradient(135deg, #1a3a2a, #0f2018);
   border: 1.5px solid rgba(48, 164, 108, 0.35);
 }
+.timeline-icon {
+  background: radial-gradient(circle at 45% 45%, #553027, #1c100e);
+  border: 1.5px solid rgba(216, 146, 90, 0.45);
+}
+.map-icon {
+  background: radial-gradient(circle at 45% 45%, #264240, #0d1619);
+  border: 1.5px solid rgba(216, 173, 100, 0.45);
+}
 .gallery-icon {
   background: linear-gradient(135deg, #2a1a3a, #170f20);
   border: 1.5px solid rgba(148, 108, 200, 0.35);
@@ -5122,12 +5565,31 @@ onUnmounted(() => {
   flex-shrink: 0;
   padding: 8px 12px;
   display: flex;
+  align-items: center;
+  gap: 6px;
   justify-content: center;
   background: rgba(30, 20, 14, 0.6);
 }
+.player-toggle {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  color: var(--chalk);
+  font-size: 11px;
+  cursor: pointer;
+  input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--amber);
+  }
+}
+.forum-style .dialog-btn {
+  padding: 7px 10px;
+}
 .post-btn {
-  width: 100%;
-  padding: 9px;
+  flex: 1;
+  padding: 9px 2px;
   background: rgba(240, 200, 80, 0.12);
   border: 1px solid rgba(240, 200, 80, 0.3);
   color: #d8c060;
@@ -5174,6 +5636,18 @@ onUnmounted(() => {
     background: rgba(180, 40, 40, 0.12);
   }
 }
+.rank-tab.refresh-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+  flex: 0 0 auto;
+  padding-inline: 6px;
+}
 .rank-board {
   padding: 8px;
 }
@@ -5193,14 +5667,11 @@ onUnmounted(() => {
   border-radius: 4px;
   margin-bottom: 6px;
 }
-.rank-row.player {
-  background: rgba(240, 208, 128, 0.12);
-  border: 1px solid rgba(240, 208, 128, 0.4);
-  border-radius: 4px;
-  margin: 2px 0;
-  .ri-rank {
-    color: var(--amber) !important;
-  }
+.rank-note {
+  margin: 12px 6px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--chalk-d);
 }
 .rank-hdr {
   display: flex;
@@ -5220,7 +5691,7 @@ onUnmounted(() => {
     text-align: center;
   }
   .rh-team {
-    width: 72px;
+    width: 54px;
     text-align: right;
   }
 }
@@ -5236,15 +5707,6 @@ onUnmounted(() => {
   }
   &.top3 {
     background: rgba(180, 40, 40, 0.06);
-  }
-  &.player {
-    background: rgba(240, 208, 128, 0.12);
-    border: 1px solid rgba(240, 208, 128, 0.4);
-    border-radius: 4px;
-    .ri-name {
-      color: var(--amber);
-      font-weight: 700;
-    }
   }
   .ri-rank {
     width: 24px;
@@ -5270,7 +5732,7 @@ onUnmounted(() => {
   color: var(--amber-d);
 }
 .ri-team {
-  width: 72px;
+  width: 54px;
   text-align: right;
   font-size: 10px;
   color: var(--chalk-d);
@@ -6911,20 +7373,22 @@ onUnmounted(() => {
   }
 }
 
-// ============ 副本生成 · 自选模式 ============
+// ============ 副本生成 · 四途径与自选模式 ============
 .roll-mode-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin: 0 12px 8px;
 }
 .roll-mode-tab {
-  flex: 1;
-  padding: 6px 0;
+  flex: 1 1 30%;
+  min-width: 92px;
+  padding: 6px 4px;
   background: rgba(30, 20, 14, 0.7);
   border: 1px solid rgba(120, 80, 40, 0.3);
   border-radius: 6px;
   color: var(--chalk-d);
-  font-size: 12px;
+  font-size: 11px;
   cursor: pointer;
   transition: all 0.2s;
   &.active {
@@ -6932,6 +7396,195 @@ onUnmounted(() => {
     border-color: rgba(240, 208, 128, 0.5);
     background: rgba(120, 80, 40, 0.2);
   }
+}
+.roll-tools {
+  display: flex;
+  gap: 6px;
+  margin: 0 12px 8px;
+}
+.roll-tool-btn {
+  flex: 1;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(120, 80, 40, 0.35);
+  background: rgba(26, 18, 12, 0.75);
+  color: var(--chalk-d);
+  font-size: 11px;
+  cursor: pointer;
+  &:hover:not(:disabled) {
+    color: var(--amber);
+    border-color: rgba(240, 208, 128, 0.45);
+  }
+  &.danger:hover:not(:disabled) {
+    color: #fca5a5;
+    border-color: rgba(220, 68, 68, 0.5);
+  }
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+}
+.route-panel {
+  margin: 0 12px 10px;
+  padding: 10px;
+  border: 1px solid rgba(120, 80, 40, 0.35);
+  border-radius: 8px;
+  background: rgba(30, 20, 15, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.route-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.route-meta-line {
+  font-size: 11px;
+  color: var(--amber-d);
+  line-height: 1.4;
+}
+.route-action-btn {
+  margin: 0;
+  width: 100%;
+}
+.t3-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.t3-card {
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(180, 130, 60, 0.3);
+  background: rgba(16, 11, 8, 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.t3-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.t3-num {
+  font-weight: 700;
+  color: var(--amber);
+}
+.t3-type {
+  color: #f0c674;
+  font-size: 11px;
+}
+.t3-src {
+  color: var(--chalk);
+  font-weight: 600;
+}
+.t3-tags,
+.t3-period {
+  font-size: 11px;
+  color: var(--chalk-d);
+  line-height: 1.4;
+}
+.t3-summary {
+  font-size: 11px;
+  color: var(--chalk);
+  line-height: 1.5;
+}
+.t3-pick-btn {
+  width: 100%;
+}
+.old-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+.old-item {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(120, 80, 40, 0.28);
+  background: rgba(16, 12, 8, 0.65);
+  cursor: pointer;
+  &.active {
+    border-color: rgba(240, 208, 128, 0.6);
+    background: rgba(120, 80, 40, 0.24);
+  }
+}
+.old-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.old-item-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--chalk);
+}
+.old-item-rank {
+  font-size: 10px;
+  color: var(--amber);
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(180, 130, 50, 0.16);
+}
+.old-item-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--chalk-d);
+  line-height: 1.4;
+}
+.free-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  background: rgba(16, 12, 8, 0.78);
+  border: 1px solid rgba(120, 80, 40, 0.35);
+  border-radius: 6px;
+  color: var(--chalk);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  &:focus {
+    border-color: rgba(240, 208, 128, 0.55);
+  }
+}
+.route-badge {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(180, 130, 60, 0.3);
+  background: rgba(120, 80, 40, 0.14);
+  font-size: 11px;
+  color: var(--amber);
+  line-height: 1.45;
+}
+.route-badge-sub {
+  color: var(--chalk-d);
+  margin-top: 2px;
+}
+.free-preview {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(16, 12, 8, 0.65);
+  border: 1px dashed rgba(120, 80, 40, 0.32);
+  font-size: 11px;
+  color: var(--chalk-d);
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.hist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .custom-panel {
   margin: 0 12px 10px;

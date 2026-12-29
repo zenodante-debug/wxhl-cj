@@ -3,19 +3,19 @@
 // 工坊 store：MVU 读写严格照 market/store.ts writeToSave 模式
 // （楼层探测 → _.set → replaceMvuData → 回读校验）
 // 材料档案 + 配方库持久化到小手机聊天变量（键 wxhl003_crafting，读-并-写保留同键其他字段），
-// 主卡 schema 零改动：只写 契约者.背包 与 契约者.经济.UP
+// 工匠周期额度仅存放在按聊天隔离的 localStorage。
 // ================================================================
 import { rollDie, 归一位阶 } from '../dice';
 import type { MarketItemSnapshot } from '../market/priceTable';
 import { bagAdd, bagRemove, spendUP, type Bag } from '../market/settle';
 import {
-  autoPick, computeDC, executeCraft, validateCraft, type CraftInput, type CraftOutcome,
+  autoPick, executeCraft, resolveCraft, validateCraft, 成品品质, 预览检定, type CraftInput, type CraftOutcome,
 } from './craft';
 import {
-  INDUSTRY_ATTR, STANDARD_GOODS_RECIPES, TEMPLATE_RECIPES, blueprintItemName, isBlueprintName, 行业列表, 道具基准价, 启发式归类,
+  配方Schema, 技能要求表, 需要图纸, STANDARD_GOODS_RECIPES, TEMPLATE_RECIPES, blueprintItemName, isBlueprintName, 行业列表, 道具基准价, 启发式归类,
   type MaterialCategory, type 材料档案条目, type 配方, type 配方库, type 图纸数据,
 } from './recipes';
-import { ARMOR_NAME, WEAPON_TABLE, armorStats, attrBonus, weaponStats, type ArmorSpectrum, type Attr } from './equipTables';
+import { actualWeight, ARMOR_NAME, WEAPON_TABLE, armorStats, attrBonus, weaponStats, type ArmorSpectrum, type Attr } from './equipTables';
 import {
   blueprintPrice, collectBlueprints, readBlueprint, uploadBlueprint, writeBlueprint,
 } from './blueprint';
@@ -26,11 +26,15 @@ import {
   type CraftAbility, type CraftPolicy,
 } from './abilities';
 import {
-  REMODEL_COST, REMODEL_MARK, REMODEL_QUALITIES, RemodelEffectSchema, remodelAllocate, remodelBudget, remodelEditDistance,
+  REMODEL_COST, REMODEL_MARK, REMODEL_OPERATIONS, REMODEL_QUALITIES, RemodelEffectSchema, remodelAllocate, remodelBudget, remodelEditDistance,
   remodelEffectPrompt, remodelEffects, remodelScale, remodelTargets, remodelTextFields, remodelWasRewritten,
-  validateRemodelEffect,
+  validateRemodelEffect, materialQuality,
   type RemodelOperation, type RemodelOutcome, type RemodelPreview,
 } from './remodel';
+import { pushSyslog } from '../syslog';
+import { computePexp, PEXP_CAP } from './pexp';
+import { buildAmmo, matchesAmmoRecipe, prepareAmmo, type AmmoDesign } from './ammo';
+import { inferTemplate, matchesUpgradeRecipe, upgradeEquipment, upgradeIndustry, upgradeKind, upgradeQuality } from './upgrade';
 import { aiGenerate, extractJSON, getActiveCfg, useForumStore } from '../store';
 
 const CHAT_KEY = 'wxhl003_crafting';
@@ -129,15 +133,16 @@ function 数值来源行(r: 配方): string {
   try {
     if (r.装备子类 === '饰品') {
       const b = attrBonus('饰品', r.阶位, r.品质);
-      return `饰品数值：主属性加成 +${b.主} / 副属性 +${b.副}${波动说明}（无伤害骰/防御/负重）`;
+      return `饰品数值：主属性加成 +${b.主} / 副属性 +${b.副}${波动说明}${r.原重 == null ? "（无伤害骰/防御/负重）" : ` / 负重 ${actualWeight(r.原重,r.阶位,0)}kg`}`;
     }
     if (!r.参照模板) return '未指定数值参照——补全或制作前请先选一个';
     if (r.装备子类 === '武器') {
       const w = weaponStats(r.参照模板, r.阶位, r.品质);
-      return `数值参照【${r.参照模板}】→ 伤害骰 ${w.伤害骰} / 倍率 ${w.倍率} / 负重 ${w.负重}kg`;
+      if (w.装备防御 != null) return `数值参照【${r.参照模板}】→ 主CON / 防御 ${w.装备防御} / 负重 ${actualWeight(r.原重,r.阶位,w.负重)}kg / 不能攻击`;
+      return `数值参照【${r.参照模板}】→ 伤害骰 ${w.伤害骰} / 倍率 ${w.倍率} / 负重 ${actualWeight(r.原重,r.阶位,w.负重)}kg`;
     }
     const a = armorStats(r.参照模板 as ArmorSpectrum, r.阶位, r.品质);
-    return `数值参照【${r.参照模板}】→ 装备防御 ${a.装备防御} / 闪避 ${a.装备闪避}${波动说明} / 负重 ${a.负重}kg`;
+    return `数值参照【${r.参照模板}】→ 装备防御 ${a.装备防御} / 闪避 ${a.装备闪避}${波动说明} / 负重 ${actualWeight(r.原重,r.阶位,a.负重)}kg`;
   } catch (_) {
     return r.装备子类 === '饰品' ? '饰品数值：只加主/副属性加成' : `数值参照【${r.参照模板}】`;
   }
@@ -238,6 +243,7 @@ export function assembleMaker(
       ? { 分类: String(sk.分类 ?? '基础'), 阶位: (归一位阶(sk.阶位) ?? 0) + 1, 等级: Number(sk.等级 ?? 1) }
       : undefined,
     职业名: String(c.职业?.名称 ?? '无'),
+    职业简介: String(c.职业?.职业简介 ?? ''),
   };
 }
 
@@ -296,7 +302,103 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     } catch (_) {}
   });
 
+  const crafting = ref(false);
+  const cyclePexp = ref(0);
+  const pexpWarning = ref('');
+
+  function pexpKey() {
+    const chat = 当前聊天键();
+    return chat ? 'wxhl003_crafting_pexp_v1:' + encodeURIComponent(chat) : '';
+  }
+
+  function refreshPexp() {
+    const key = pexpKey();
+    try {
+      if (!key) throw new Error('无法识别当前聊天');
+      const raw = localStorage.getItem(key);
+      const used = raw === null ? 0 : Number(raw);
+      if (!Number.isSafeInteger(used) || used < 0 || used > PEXP_CAP) throw new Error('周期额度异常');
+      cyclePexp.value = used;
+      pexpWarning.value = '';
+      return key;
+    } catch (e: any) {
+      cyclePexp.value = 0;
+      pexpWarning.value = '工匠 PEXP 暂停发放：' + e.message;
+      return '';
+    }
+  }
+
+  function resetPexpCycle() {
+    const key = pexpKey();
+    if (!key || crafting.value || remodeling.value) return false;
+    try {
+      localStorage.setItem(key, '0');
+      refreshPexp();
+      return true;
+    } catch {
+      toastr.error('无法写入本地周期额度');
+      return false;
+    }
+  }
+
+  /** 与成品一起写回已有职业经验和日志。先占用本聊天额度，落档失败时归还。 */
+  async function commitProduct(
+    r: NonNullable<ReturnType<typeof readContractor>>, checks: [string[], unknown][],
+    outcome: CraftOutcome, input: CraftInput, name: string, operation: '制作' | '同阶升品' | '改造',
+  ) {
+    const hp = r.c.衍生属性?.HP_当前;
+    if (outcome.HP伤害 && Number.isFinite(hp)) {
+      const next = Math.max(0, hp - outcome.HP伤害);
+      r.c.衍生属性.HP_当前 = next;
+      checks.push([['stat_data', '契约者', '衍生属性', 'HP_当前'], next]);
+    }
+    if (operation === '改造') {
+      await commit(r.mvu, r.mid, checks);
+      return 0;
+    }
+    const key = refreshPexp();
+    const used = cyclePexp.value;
+    const q = 成品品质(input);
+    const xp = computePexp({
+      操作: operation, 玩家阶位: input.制作者.阶位上限, 目标阶位: input.阶位, 品质: q, 结果: outcome.结果,
+    }, used);
+    const old = r.c.职业?.PEXP_当前;
+    let granted = 0;
+    if (xp.应得 > 0) {
+      let note = '';
+      if (!Number.isFinite(old) || !Object.hasOwn(r.c.职业, 'PEXP_当前')) note = '职业经验字段缺失或非数字';
+      else if (!key) note = pexpWarning.value;
+      else if (!xp.实发) note = '本周期已达上限';
+      else {
+        try {
+          localStorage.setItem(key, String(xp.累计));
+          granted = xp.实发;
+        } catch {
+          note = '本地周期额度写入失败';
+        }
+      }
+      if (granted) {
+        r.c.职业.PEXP_当前 = old + granted;
+        checks.push([['stat_data', '契约者', '职业', 'PEXP_当前'], old + granted]);
+      }
+      const line = `工匠 PEXP +${granted}（基数 ${xp.基数}，加成 ${xp.加成 * 100}%，应得 ${xp.应得}，本周期 ${used + granted}/${PEXP_CAP}）${note}`;
+      outcome.摘要.push(line);
+      if (Array.isArray(r.mvu.stat_data.系统日志)) {
+        pushSyslog(r.mvu, `${operation}「${name}」${input.阶位}阶${q}${outcome.结果}，${line}`);
+      }
+      if (note) toastr.warning(note);
+    }
+    try {
+      await commit(r.mvu, r.mid, checks);
+    } catch (e) {
+      if (granted && localStorage.getItem(key) === String(xp.累计)) localStorage.setItem(key, String(used));
+      throw e;
+    }
+    return granted;
+  }
+
   function syncFromMvu(): boolean {
+    refreshPexp();
     const r = readContractor();
     if (!r) {
       lastError.value = '读不到存档变量（契约者不存在）';
@@ -316,18 +418,20 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     const r = readContractor();
     const world = String(r?.c?.当前世界 ?? '');
     if (world === '回廊') {
-      const list = Object.values(r?.c?.个人产业?.当前店铺?.设施清单 ?? {}).join(' ');
-      if (list.includes('顶级全套工坊')) return { 修正: -3, 仅白色: false, 标签: '店铺·顶级全套工坊' };
-      if (list.includes('中级工作台')) return { 修正: -1, 仅白色: false, 标签: '店铺·中级工作台' };
+      const list = Object.entries(r?.c?.个人产业?.当前店铺?.设施清单 ?? {}).flat().join(' ');
+      if (/顶级(全套)?工坊/.test(list)) return { 修正: 3, 仅白色: false, 标签: '店铺·顶级全套工坊' };
+      if (/中级(工作)?台/.test(list)) return { 修正: 1, 仅白色: false, 标签: '店铺·中级工作台' };
       return { 修正: 0, 仅白色: false, 标签: '回廊主城设施' };
     }
-    return { 修正: 3, 仅白色: true, 标签: '野外简陋环境' };
+    return { 修正: -3, 仅白色: true, 标签: '野外简陋环境' };
   }
 
   /** 材料档案：未归档物品按启发式自动归档 */
   function codexOf(name: string): 材料档案条目 {
     if (!codex.value[name]) {
-      codex.value[name] = { 类别: 启发式归类(name), 品质: '白色', 阶位: 1 };
+      const item = bag.value[name];
+      const tier = (归一位阶(item?.阶位) ?? 0) + 1;
+      codex.value[name] = { 类别: 启发式归类(name), 品质: (item?.品质 || '白色') as 材料档案条目['品质'], 阶位: tier };
     }
     return codex.value[name];
   }
@@ -348,7 +452,57 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     codex.value[name] = { ...codexOf(name), ...patch };
   }
 
-  async function doCraft(args: {
+  function coreDetails(m: { 物品名: string; 数量: number }, source: Bag) {
+    const item = source[m.物品名];
+    const saved = codex.value[m.物品名];
+    const tier = 归一位阶(item?.阶位);
+    return {
+      ...m, 品质: materialQuality(item, saved),
+      阶位: tier === undefined ? saved?.阶位 ?? 1 : tier + 1,
+    };
+  }
+
+  function learned(recipe: 配方) {
+    return Object.hasOwn(配方库.value, recipe.名称) && _.isEqual(配方库.value[recipe.名称], recipe);
+  }
+
+  function ammoMaterials() {
+    return matchMaterials('任意').filter(name => {
+      const item = bag.value[name];
+      return !item.图纸数据 && !/装备|武器|防具|饰品|科技单元|科技整机|道具|消耗品|图纸|枪械/.test(item.类型 ?? '') &&
+        Number(item.数量) > 0 && (/材料|素材/.test(item.类型 ?? '') || codexOf(name).类别 !== '未分类');
+    });
+  }
+
+  async function craftAmmo(raw: AmmoDesign): Promise<CraftOutcome | null> {
+    try {
+      if (!syncFromMvu()) return null;
+      const ammo = prepareAmmo(raw);
+      const d = ammo.design;
+      if (!ammoMaterials().includes(d.核心材料)) throw new Error('请选择有效的核心材料');
+      if (需要图纸(d.品质) && !Object.values(配方库.value).some(r => matchesAmmoRecipe(d, r))) {
+        throw new Error('蓝色及以上铭刻需先掌握同名、同阶、同品质的工程弹药图纸');
+      }
+      if (Object.hasOwn(bag.value, d.名称)) {
+        const product = buildAmmo(ammo, '成功', '');
+        const old = bag.value[d.名称];
+        if (old.描述?.split('\n署名：')[0] !== product.描述 || old.品质 !== d.品质 || old.阶位 !== product.阶位) {
+          throw new Error('已有不同的同名物品，请更换弹药名称');
+        }
+      }
+      return await runCraft({
+        配方: ammo.recipe, 阶位: d.阶位, 核心材料名: [d.核心材料], 数量: 1,
+        子类型: '', 副属性: 'PER', 越阶材料: coreDetails({ 物品名: d.核心材料, 数量: 1 }, bag.value).阶位 > d.阶位,
+        劣质材料: false,
+      }, ammo);
+    } catch (e: any) {
+      lastError.value = e.message;
+      toastr.error(lastError.value);
+      return null;
+    }
+  }
+
+  type CraftArgs = {
     配方: 配方;
     阶位: number;
     子类型: string;
@@ -358,7 +512,28 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     核心材料名: string[];
     越阶材料: boolean;
     劣质材料: boolean;
-  }): Promise<CraftOutcome | null> {
+  };
+
+  function doCraft(args: CraftArgs) {
+    return runCraft(args);
+  }
+
+  async function runCraft(args: CraftArgs, ammo?: ReturnType<typeof prepareAmmo>) {
+    if (crafting.value || remodeling.value) return null;
+    crafting.value = true;
+    lastOutcome.value = null;
+    try {
+      return await submitCraft(args, ammo);
+    } catch (e: any) {
+      lastError.value = '制作提交失败：' + e.message;
+      toastr.error(lastError.value);
+      return null;
+    } finally {
+      crafting.value = false;
+    }
+  }
+
+  async function submitCraft(args: CraftArgs, ammo?: ReturnType<typeof prepareAmmo>): Promise<CraftOutcome | null> {
     if (!syncFromMvu()) return null;
     const r = readContractor();
     if (!r) return null;
@@ -385,7 +560,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
       lastError.value = 分配.理由;
       return null;
     }
-    const 核心材料 = 分配.材料;
+    const 核心材料 = 分配.材料.map(m => coreDetails(m, bag.value));
     const 辅料: { 物品名: string; 数量: number }[] = [];
     for (const req of args.配方.材料.filter(m => !m.核心)) {
       const picks = autoPick(bag.value, codex.value, req.类别, req.数量 * args.数量, args.核心材料名);
@@ -402,19 +577,12 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
       配方: args.配方, 阶位: args.阶位, 子类型: args.子类型, 副属性: args.副属性,
       数量: args.数量, 核心材料, 辅料,
       缺图纸: false, 越阶材料: args.越阶材料, 劣质材料: args.劣质材料,
-      // 配方库只有在图纸「上传学习」后才进得来，故从配方库开单即为已掌握，恒 true；
-      // 「缺图纸」降档路径留给 AI 直接塞进背包、玩家尚未上传的图纸（不阻断，走降档 + DC+5）
-      图纸持有: true,
+      图纸持有: !!ammo || (args.配方.阶位 === args.阶位 && learned(args.配方)),
       设施: facilityInfo(), 制作者,
     };
 
-    // 紫配方的高阶材料校验（spec §6.1）：核心材料档位取**玩家实际投入的几件里最高的一件**
-    // （v2.1 多核心：只要有一件够阶即满足）。一件没选时不给值，validateCraft 对紫配方 fail-closed；
-    // 未归档材料由 codexOf 启发式归档为 1 阶 → 白材料做紫装会被 validateCraft 拦下
-    const 核心档位 = args.核心材料名.length
-      ? Math.max(...args.核心材料名.map(n => Number(codexOf(n).阶位)))
-      : undefined;
-    const errs = validateCraft(input, bag.value, 核心档位);
+    const errs = validateCraft(input, bag.value);
+    if (args.越阶材料 && !核心材料.some(m => m.阶位 > args.阶位)) errs.push('越阶高材需实际投入更高阶核心材料');
     if (errs.length > 0) {
       toastr.error(errs[0]);
       lastError.value = errs[0];
@@ -429,7 +597,10 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     // 没有 toastr、没有 lastError，也不知道原因。抛错发生在任何写入之前，材料未扣，故只需报错返回。
     let outcome: CraftOutcome;
     try {
-      outcome = executeCraft(input, d20, Math.random);
+      outcome = ammo
+        ? resolveCraft(input, d20, result => buildAmmo(ammo, result, 制作者.姓名))
+        : executeCraft(input, d20, Math.random);
+      if (ammo) outcome.摘要.push(...ammo.clamped);
     } catch (e: any) {
       const msg = `配方数据异常（装备子类/数值参照不合法），无法制作：${e?.message ?? e}`;
       toastr.error(msg);
@@ -451,13 +622,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     }
     _.set(r.mvu, ['stat_data', '契约者', '背包'], newBag);
     const checks: [string[], unknown][] = [[['stat_data', '契约者', '背包'], newBag]];
-    if (outcome.HP伤害 > 0) {
-      const hp = Number(_.get(r.mvu, ['stat_data', '契约者', '衍生属性', 'HP_当前']) ?? 0);
-      const newHp = Math.max(0, hp - outcome.HP伤害);
-      _.set(r.mvu, ['stat_data', '契约者', '衍生属性', 'HP_当前'], newHp);
-      checks.push([['stat_data', '契约者', '衍生属性', 'HP_当前'], newHp]);
-    }
-    await commit(r.mvu, r.mid, checks);
+    await commitProduct(r, checks, outcome, input, outcome.新增[0]?.名称 ?? args.配方.名称, '制作');
 
     lastOutcome.value = outcome;
     syncFromMvu();
@@ -868,6 +1033,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
   async function remodelPrepare(input: {
     目标: string;
     操作: RemodelOperation;
+    参照模板?: string;
     效果?: string;
     文字字段?: string;
     文字?: string;
@@ -876,7 +1042,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
     行业?: string;
     模式?: '固定' | '参考';
   }): Promise<RemodelPreview | null> {
-    if (remodeling.value || designing.value || completing.value || uploading.value) return null;
+    if (crafting.value || remodeling.value || designing.value || completing.value || uploading.value) return null;
     remodelClear();
     const draftRevision = remodelRevision;
     remodelOutcome.value = null;
@@ -891,7 +1057,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
       if (!target) throw new Error('请选择当前持有的装备或道具');
       const item = target.item;
       const type = input.操作;
-      if (!['强化', '追加效果', '文字改写'].includes(type)) throw new Error('改造操作不合法');
+      if (!REMODEL_OPERATIONS.includes(type)) throw new Error('改造操作不合法');
       if (
         item.效果 !== undefined &&
         item.效果 !== null &&
@@ -913,7 +1079,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
       };
       const effects = remodelEffects(item);
       const effect = effects.find(x => x.name === input.效果);
-      if (type !== '追加效果' && !effect) throw new Error('请先选择要处理的一条效果');
+      if ((type === '强化' || type === '文字改写') && !effect) throw new Error('请先选择要处理的一条效果');
 
       if (type === '文字改写') {
         if (remodelWasRewritten(item)) throw new Error('这件物品已进行过文字改写，不能再次改写');
@@ -934,68 +1100,59 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
         plan.points = count;
         plan.characters = count;
       } else {
-        const quality = String(item.品质 ?? '');
+        const upgrade = type === '同阶升品';
         const tier = (归一位阶(item.阶位) ?? -1) + 1;
-        if (!(REMODEL_QUALITIES as readonly string[]).includes(quality) || tier < 1 || tier > 5) {
-          throw new Error('物品缺少有效品质或阶位');
+        const quality = upgrade ? upgradeQuality(item.品质) : String(item.品质 ?? '');
+        if (!quality || !(REMODEL_QUALITIES as readonly string[]).includes(quality) || tier < 1 || tier > 5) {
+          throw new Error(upgrade ? '仅一至五阶白、绿、蓝、金装备或科技整机可升品' : '物品缺少有效品质或阶位');
         }
-        const industry = String(input.行业 ?? '');
-        if (!(行业列表 as readonly string[]).includes(industry)) throw new Error('请选择对应制作行业');
-        const policy = policyFor(industry);
+        const template = input.参照模板 || inferTemplate(item);
+        const kind = upgradeKind(item);
+        if (upgrade && !kind) throw new Error('仅普通武器、防具、饰品和科技整机可同阶升品');
+        const industry = upgrade && kind ? upgradeIndustry(kind, template) : input.行业;
+        if (!industry || !(行业列表 as readonly string[]).includes(industry)) throw new Error('请选择对应制作行业');
         const maker = assembleMaker(player, industry, readSkillMap());
-        plan.costs = remodelAllocate(
-          player,
-          codex.value,
-          target.path,
-          quality,
-          REMODEL_COST[type as '强化' | '追加效果'],
-          input.材料,
-        );
-        // 虚拟配方: 用改造的消耗走一遍完整的制作前置校验（技能/材料/品质门槛）
-        const virtualRecipe: 配方 = {
-          名称: '工坊改造',
-          来源: '自定义',
-          行业: industry as 配方['行业'],
-          成品类型: '装备',
-          装备子类: '',
-          品质: (quality === '银色' ? '紫色' : quality) as 配方['品质'],
-          阶位: tier,
-          材料: [],
-          技能要求: { 分类: quality === '金色' || quality === '紫色' ? '高级' : '基础', 等级: quality === '白色' ? 1 : 3 },
-          批量上限: 1,
-          装备基础: '',
-          参照模板: '',
-          道具类型: '其他',
-          道具固定值: 0,
-          效果: [],
-        };
+        const q = (quality === '银色' ? '紫色' : quality) as 配方['品质'];
+        if (upgrade) {
+          plan.before = item;
+          plan.after = upgradeEquipment(item, template);
+          if (需要图纸(q)) {
+            const recipe = Object.values(配方库.value).find(r => matchesUpgradeRecipe(item, template, r));
+            if (!recipe) throw new Error(`升至${q}需要先掌握同阶、对应模板或型号的目标图纸`);
+            plan.recipe = klona(recipe);
+          }
+          if (!input.材料?.length) throw new Error('请指定目标品质的核心材料');
+        }
+        const count = upgrade ? input.材料!.reduce((sum, m) => sum + m.数量, 0) : REMODEL_COST[type];
+        plan.costs = remodelAllocate(player, codex.value, target.path, quality, count, input.材料);
+        const cores = plan.costs.map((m: { 物品名: string; 数量: number }) => {
+          const core = coreDetails(m, player.背包);
+          return quality === '银色' ? { ...core, 品质: '紫色' } : core;
+        });
         const virtual: CraftInput = {
-          配方: virtualRecipe,
-          阶位: tier,
-          子类型: '',
-          副属性: 'STR',
-          数量: 1,
-          核心材料: plan.costs,
-          辅料: [],
-          缺图纸: false,
-          图纸持有: true,
-          越阶材料: false,
-          劣质材料: false,
-          设施: facilityInfo(),
-          制作者: maker,
+          配方: 配方Schema.parse({
+            名称: type, 来源: '自定义', 行业: industry, 成品类型: '装备', 品质: q, 阶位: tier,
+            材料: [], 技能要求: 技能要求表[q],
+          }),
+          阶位: tier, 子类型: template, 副属性: 'STR', 数量: 1, 核心材料: cores, 辅料: [],
+          缺图纸: false, 图纸持有: true, 越阶材料: cores.some((m: { 阶位: number }) => m.阶位 > tier),
+          劣质材料: false, 设施: facilityInfo(), 制作者: maker,
         };
-        const reasons = validateCraft(virtual, (player.背包 ?? {}) as Bag, tier);
+        const reasons = validateCraft(virtual, player.背包);
         if (reasons.length) throw new Error(reasons[0]);
-        const facility = facilityInfo();
-        const modifiers = facility.修正 ? [{ 项: facility.标签, 值: facility.修正 }] : [];
-        plan.dc = computeDC((quality === '银色' ? '紫色' : quality) as any, tier, modifiers).最终 * 5;
-        plan.base = Math.max(...INDUSTRY_ATTR[industry as keyof typeof INDUSTRY_ATTR].map(attr => maker.基础属性[attr]));
-        plan.skill = maker.技能?.等级 ?? 0;
+        const preview = 预览检定(q, tier, virtual.配方.行业, maker, virtual.设施, false, virtual.越阶材料);
+        plan.virtual = virtual;
+        plan.dc = preview.DC.最终;
+        plan.base = preview.属性;
+        plan.skill = preview.技能;
+        plan.coefficient = preview.系数;
+        plan.chance = preview.成功率;
         if (type === '强化') {
           plan.before = effect!.value;
           plan.after = remodelScale(effect!.value, input.数值 ?? [], 1.2);
           plan.failure = remodelScale(effect!.value, input.数值 ?? [], 0.8);
-        } else {
+        } else if (type === '追加效果') {
+          const policy = policyFor(industry);
           const text = String(input.文字 ?? '');
           if (!text.trim()) throw new Error('请填写希望追加的效果');
           const cfg = getActiveCfg(useForumStore().settings);
@@ -1021,8 +1178,8 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
         target: target.label,
         type: plan.type,
         effect: plan.effect,
-        before: plan.before,
-        after: plan.after,
+        before: klona(plan.before),
+        after: klona(plan.after),
         failure: plan.failure,
         costs: plan.costs.map((x: any) => ({ ...x })),
         points: plan.points,
@@ -1030,6 +1187,8 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
         dc: plan.dc,
         base: plan.base,
         skill: plan.skill,
+        coefficient: plan.coefficient,
+        chance: plan.chance,
         split: target.path[0] === '背包' && Number(item.数量 ?? 1) > 1,
       };
       return remodelPreview.value;
@@ -1043,7 +1202,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
 
   /** 提交改造: 重新校验存档快照 → 扣材料/属性点 → 写回 → 回读核对 */
   async function remodelCommit(): Promise<RemodelOutcome | null> {
-    if (remodeling.value || designerBusy() || !remodelPlan) return null;
+    if (crafting.value || remodeling.value || designerBusy() || !remodelPlan) return null;
     remodeling.value = true;
     remodelError.value = '';
     const plan = remodelPlan;
@@ -1054,16 +1213,31 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
       if (!r || 当前聊天键() !== plan.chat || r.mid !== plan.mid || !_.isEqual(JSON.parse(JSON.stringify(r.c)), plan.player)) {
         throw new Error('角色面板或物品已变化，请重新预览');
       }
-      const roll = plan.type === '文字改写' ? null : rollDie(20);
-      const score = roll === null ? null : roll + plan.base + plan.skill;
-      const success = roll === null || roll === 20 || (roll !== 1 && score >= plan.dc);
-      let bag = JSON.parse(JSON.stringify(r.c.背包 ?? {})) as Bag;
-      for (const cost of plan.costs) bag = bagRemove(bag, cost.物品名, cost.数量);
-      const item = JSON.parse(JSON.stringify(plan.item));
+      const upgrade = plan.type === '同阶升品';
+      const input = plan.virtual as CraftInput | undefined;
+      if (input) {
+        const maker = assembleMaker(r.c, input.配方.行业, readSkillMap());
+        if (!_.isEqual(maker, input.制作者) || (plan.recipe && !learned(plan.recipe)) ||
+          input.核心材料.some(m => {
+            const now = coreDetails(m, r.c.背包);
+            return now.阶位 !== m.阶位 || (now.品质 === '银色' ? '紫色' : now.品质) !== m.品质;
+          })) throw new Error('技能、图纸或材料已变化，请重新预览');
+      }
+      const outcome = input ? resolveCraft(input, rollDie(20)) : null;
+      const roll = outcome?.d20 ?? null;
+      const score = outcome?.检定值 ?? null;
+      const success = !outcome || !['失败', '大失败'].includes(outcome.结果);
+      const costs = outcome?.扣减 ?? plan.costs;
+      let bag = klona(r.c.背包 ?? {}) as Bag;
+      for (const cost of costs) bag = bagRemove(bag, cost.物品名, cost.数量);
+      for (const scrap of outcome?.新增 ?? []) bag = bagAdd(bag, scrap, scrap.数量);
+      const item = klona(upgrade && success ? plan.after : plan.item);
       const change = success || plan.type === '强化';
-      let target: [string, string] = [...plan.target];
+      let target: [string, string] = [plan.target[0], plan.target[1]];
       if (change) {
-        if (typeof item.效果 === 'string' && plan.type !== '追加效果') {
+        if (upgrade) {
+          if (outcome?.结果 === '杰作') item.描述 += '\n升品署名：' + input!.制作者.姓名;
+        } else if (typeof item.效果 === 'string' && plan.type !== '追加效果') {
           item.效果 = success ? plan.after : plan.failure;
         } else {
           if (typeof item.效果 === 'string') item.效果 = item.效果.trim() ? { 原有效果: item.效果 } : {};
@@ -1100,8 +1274,16 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
         _.set(r.mvu, ['stat_data', '契约者', '属性', '未分配属性点'], free);
         checks.push([['stat_data', '契约者', '属性', '未分配属性点'], free]);
       }
-      await commit(r.mvu, r.mid, checks);
+      let pexp = 0;
+      if (input && outcome) {
+        pexp = await commitProduct(r, checks, outcome, input, item.名称 || target[1], upgrade ? '同阶升品' : '改造');
+      } else {
+        await commit(r.mvu, r.mid, checks);
+      }
       remodelOutcome.value = {
+        result: outcome?.结果,
+        damage: outcome?.HP伤害,
+        pexp,
         target: item.名称 || target[1],
         type: plan.type,
         success,
@@ -1111,12 +1293,13 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
         effect: plan.effect,
         before: plan.before,
         after: change ? (success ? plan.after : plan.failure) : plan.before,
-        costs: plan.costs,
+        costs,
         points: plan.points,
       };
       refreshAbilities();
       syncFromMvu();
-      toastr.success(change ? `改造完成：${remodelOutcome.value.target}` : '改造失败，材料已消耗');
+      if (success) toastr.success(`${plan.type}完成：${remodelOutcome.value.target}`);
+      else toastr.warning(`${plan.type}${outcome?.结果}，已按检定扣除材料`);
       return remodelOutcome.value;
     } catch (e: any) {
       remodelError.value = String(e?.message ?? e).slice(0, 300);
@@ -1144,6 +1327,7 @@ export const useCraftingStore = defineStore('wxhl003-crafting', () => {
 
   return {
     codex, 配方库, playerName, playerTier, playerUP, bag, playerSnapshot, lastOutcome, lastError, designing, completing, uploading,
+    crafting, cyclePexp, pexpWarning, resetPexpCycle, learned, craftAmmo, ammoMaterials, coreDetails,
     allRecipes, 背包图纸, syncFromMvu, facilityInfo, matchMaterials, setCodex, doCraft,
     designBlueprint, completeBp, setBpTemplate, discardBp, uploadBp, deleteRecipe,
     // 能力识别

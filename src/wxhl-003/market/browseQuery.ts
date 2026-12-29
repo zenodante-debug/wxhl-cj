@@ -14,7 +14,7 @@ export interface BrowseQuery {
   category: string;
   /** 阶位筛选键：'all' 或 '0'..'5'（0=一阶 … 5=超脱） */
   tier: string;
-  /** 品质筛选键：'all' 或 蓝色/金色/紫色/银色 */
+  /** 品质筛选键：'all' 或 白色/绿色/红封/蓝色/金色/紫色/银色/红解/黑色 */
   quality: string;
   /** 搜索词：同时匹配物品名称 / 描述 / 卖家名 */
   q: string;

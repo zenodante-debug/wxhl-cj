@@ -1,7 +1,9 @@
 import type { BuildRoll, RewardRoll, RewardSet } from './dice';
 import { composeRewardText, 归一位阶, 晋升奖励前缀 } from './dice';
-import { 基准等级 } from './crTable';
+import { 基准等级偏移 } from './crTable';
+import { 入场锁档, 拆分说明 } from './sessionLock';
 import { dungeonRuleTimeText } from './dungeonTagged';
+import type { SameSessionTarget } from './dungeonTarget';
 
 // ================================================================
 // 副本生成 · AI 输出校验与变量映射
@@ -122,6 +124,99 @@ export const DungeonGenResultSchema = z.object({
 
 export type DungeonGenResult = z.output<typeof DungeonGenResultSchema>;
 
+/** 途径二·三选一 AI 返回的候选世界简报校验 schema */
+export const ThreeChoiceResultSchema = z.object({
+  候选: z
+    .array(
+      z.object({
+        编号: z.coerce.number().int().min(1).max(3),
+        世界观名: z.string().min(1),
+        副本来源: z.string().min(1),
+        背景梗概: z.string().min(1),
+        切入时段: z.string().min(1),
+      }),
+    )
+    .length(3),
+});
+
+export type ThreeChoiceCandidate = z.output<typeof ThreeChoiceResultSchema>['候选'][number];
+
+/** 副本生成 14.0 五种入口模式 */
+export type DungeonRouteKey = 'random' | 'threeChoice' | 'oldDungeon' | 'freeText' | 'custom';
+
+/** 途径元数据快照，写入 RolledDungeon 供生成提示词、开场提示词与 UI 展示共用 */
+export interface RouteMetaInfo {
+  途径键: DungeonRouteKey;
+  途径名: string;
+  费用说明: string;
+  三选一简报?: {
+    切入时段: string;
+    背景梗概: string;
+    副本来源?: string;
+  };
+  旧本信息?: {
+    原副本名: string;
+    原评价?: string;
+    原简要说明?: string;
+    切入说明?: string;
+  };
+  纯文本模式?: boolean;
+  自由文本?: string;
+  /** 同场指定互动对象（名称 + 互动关系倾向，供途径三/四与自选透传至生成与开场提示词） */
+  同场目标?: SameSessionTarget;
+}
+
+/** 从存档 stat_data.契约者.副本经历 提取的过往副本记录 */
+export interface PastDungeonRecord {
+  名称: string;
+  评价等级: string;
+  简要说明: string;
+}
+
+/** 兼容数组与对象两种存档格式的「副本经历」提取器 */
+export function parsePastDungeons(raw: unknown): PastDungeonRecord[] {
+  if (!raw) return [];
+  const out: PastDungeonRecord[] = [];
+  const seen = new Set<string>();
+  const pushItem = (名称: string, 评价等级: string, 简要说明: string) => {
+    const n = 名称.trim();
+    if (!n || seen.has(n)) return;
+    seen.add(n);
+    out.push({ 名称: n, 评价等级: 评价等级.trim(), 简要说明: 简要说明.trim() });
+  };
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        pushItem(item, '', '');
+      } else if (item && typeof item === 'object') {
+        const o = item as Record<string, unknown>;
+        pushItem(
+          String(o.名称 ?? o.副本名称 ?? ''),
+          String(o.评价等级 ?? o.评价 ?? ''),
+          String(o.简要说明 ?? o.说明 ?? o.摘要 ?? o.结果 ?? ''),
+        );
+      }
+    }
+    return out;
+  }
+  if (typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!k || k.startsWith('$') || k.startsWith('_')) continue;
+      if (typeof v === 'string') {
+        pushItem(k, '', v);
+      } else if (v && typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        pushItem(
+          String(o.名称 ?? o.副本名称 ?? k),
+          String(o.评价等级 ?? o.评价 ?? ''),
+          String(o.简要说明 ?? o.说明 ?? o.摘要 ?? o.结果 ?? ''),
+        );
+      }
+    }
+  }
+  return out;
+}
+
 /** 阵营九宫格（玩家阵营偏向; 副本生成的任务派发与阵营分配按它指导） */
 export const ALIGNMENTS = [
   '守序善良',
@@ -194,17 +289,21 @@ export function mapToVariables(
   build: BuildRoll,
   rewards: RewardSet,
   player: PlayerBrief,
+  contractor?: any,
 ): Record<string, unknown> {
+  const { 锁, 说明, 同场 } = 入场锁档(contractor, player, result.主线任务.说明);
+  // 已结滞留只能重写说明正文。保留战斗后的任务进度、名单及角色生死。
+  if (同场 && 锁.状态 === '已结') {
+    const 任务 = contractor.当前副本任务;
+    return { 当前副本任务: { ...任务, 主线任务: { ...任务.主线任务, 说明 } } };
+  }
   const 当前副本元数据 = {
     副本名称: result.副本名称,
     副本来源: result.副本来源,
     副本类型: build.副本类型,
     // 时间限制是已锁定的骰值 (1d12+2), 不从 AI 结果取, 否则 AI 的措辞会让它与骰值不一致
     时间限制: dungeonRuleTimeText(build),
-    // 11.1 口径: 保底等级 = max(当前等级, 20×位阶−19), 再叠 CR 档偏移（+0/+2/+4/+8/+12/+20/+35）。
-    // 经 `crTable.基准等级` 算, 与 `store.generateEnemies` 传给 `buildEnemyPrompt` 的 `敌人锚定`
-    // 是**同一组函数、同一组输入**（写进存档的基准等级与敌人实际等级因此不可能漂移）。
-    基准等级: 基准等级(player.等级, player.阶位, player.CR),
+    基准等级: 锁.保底 + 基准等级偏移(锁.CR),
   };
 
   // 晋升试炼: 第 3 条支线的奖励**替换**为晋升奖励原文（用户 2026-09-25 拍板「替换掉第 3 条」）。
@@ -268,9 +367,9 @@ export function mapToVariables(
     当前副本任务: {
       主线任务: {
         名称: 主线.名称,
-        说明: 主线.说明,
+        说明,
         奖励: composeRewardText(rewards.主线, ''),
-        状态: '进行中',
+        状态: 同场 ? contractor?.当前副本任务?.主线任务?.状态 ?? '进行中' : '进行中',
       },
       支线任务,
       世界事件,
@@ -341,5 +440,5 @@ export function assemblePanelText(
   L.push(`角色列表: ${result.固有角色.map(r => `${r.名称} (Lv.${clamp固有角色等级(r.位阶, r.等级)} | ${r.位阶})`).join('，')}`);
   L.push('</副本人物生成>');
   L.push('</Panel Enhancement>');
-  return L.join('\n');
+  return L.map(line => 拆分说明(line).正文.replace(/[\r\n\u2028\u2029]+/g, ' ')).join('\n');
 }

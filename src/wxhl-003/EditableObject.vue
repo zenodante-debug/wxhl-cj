@@ -1,28 +1,29 @@
 <script setup lang="ts">
 // 自递归组件需显式命名，供模板中的 <EditableObject> 自我引用
 defineOptions({ name: 'EditableObject' })
-const props = defineProps<{ value: any }>()
+type SetField = (target: Record<string, any>, key: string, value: any) => void
+const props = defineProps<{ value: any; setField?: SetField }>()
 const emit = defineEmits<{ (e: 'update:value', v: any): void }>()
-const local = ref(klona(props.value ?? {}))
-watch(() => props.value, v => {
-  // 仅在内容真正变化时重同步，避免回写后 props 引用变化再次触发深监听 → 死循环
-  const next = klona(v ?? {})
-  if (!_.isEqual(local.value, next)) local.value = next
+
+// 递归层共用根组件的草稿和计时器，输入当下即写入草稿，关窗时只需提交一次。
+const local = props.setField ? toRef(props, 'value') : ref(klona(props.value ?? {}))
+const publish = _.debounce(() => {
+  if (!_.isEqual(local.value, props.value)) emit('update:value', klona(local.value))
+}, 150)
+const setField: SetField = props.setField ?? ((target, key, value) => {
+  target[key] = value
+  publish()
 })
-watch(local, v => {
-  // 若本轮内容与 props 一致，说明变化来自 props 重同步而非用户编辑，跳过上行
-  const next = klona(v)
-  if (_.isEqual(next, props.value)) return
-  emit('update:value', next)
-}, { deep: true })
+if (!props.setField) {
+  watch(() => props.value, value => {
+    publish.cancel()
+    if (!_.isEqual(local.value, value)) local.value = klona(value ?? {})
+  })
+  onBeforeUnmount(() => publish.flush())
+}
+defineExpose({ flush: () => publish.flush() })
 function isObj(v: any) { return v && typeof v === 'object' && !Array.isArray(v) }
 function isNum(v: any) { return typeof v === 'number' }
-function set(path: string[], val: any) {
-  const o = local.value
-  let cur = o
-  for (let i = 0; i < path.length - 1; i++) cur = cur[path[i]]
-  cur[path[path.length - 1]] = val
-}
 </script>
 
 <template>
@@ -30,16 +31,16 @@ function set(path: string[], val: any) {
     <template v-for="(v, k) in local" :key="String(k)">
       <div v-if="isObj(v)" class="eo-block">
         <div class="eo-key">{{ k }}</div>
-        <EditableObject :value="v" @update:value="set([String(k)], $event)"/>
+        <EditableObject :value="v" :set-field="setField"/>
       </div>
       <div v-else-if="isNum(v)" class="eo-row">
         <span class="eo-label">{{ k }}</span>
-        <input type="number" class="eo-input num" :value="v" @input="set([String(k)], Number(($event.target as HTMLInputElement).value))"/>
+        <input type="number" class="eo-input num" :value="v" @input="setField(local, String(k), Number(($event.target as HTMLInputElement).value))"/>
       </div>
       <div v-else class="eo-row">
         <span class="eo-label">{{ k }}</span>
-        <textarea v-if="String(v).length > 30" class="eo-input" :value="v" @input="set([String(k)], ($event.target as HTMLInputElement).value)"></textarea>
-        <input v-else class="eo-input" :value="v" @input="set([String(k)], ($event.target as HTMLInputElement).value)"/>
+        <textarea v-if="String(v).length > 30" class="eo-input" :value="v" @input="setField(local, String(k), ($event.target as HTMLInputElement).value)"></textarea>
+        <input v-else class="eo-input" :value="v" @input="setField(local, String(k), ($event.target as HTMLInputElement).value)"/>
       </div>
     </template>
   </div>

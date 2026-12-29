@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeSettlement, type SettlementSnapshot } from '../settlementRules';
 import { useSettlementStore, useForumStore, 解析副本天数, type SettlementPreview } from '../store';
 
 /**
@@ -9,7 +8,7 @@ import { useSettlementStore, useForumStore, 解析副本天数, type SettlementP
  * 1. **阶段一（第 1~3 步）是纯脚本** —— 读变量、判评价、算资源清单, **一次 AI 请求都不发**,
  *    也不要求配置 API;
  * 2. **阶段二只为「生成物品」调 AI**, 可单独重跑, 且**不碰阶段一的任何数值**;
- * 3. 阶段二未生成时不许写入（写入一次性, 还会清空副本资料）;
+ * 3. 阶段二未生成时不许写入（发奖与已结标记在同一次提交）;
  * 4. **`toastr.success` 与 `写入完成` 的先后顺序** —— 顺序写反会让一次回读**通过**的写入同时带上
  *    `已写入`（回读失败）标记, 于是一次成功被谎报成失败、放弃被禁、而填入口却仍可点。
  * 5. `已写入` / `写入完成` 两个标记是**代码强制的互斥**, 且任一为真时写入与填入都一律不放行。
@@ -24,7 +23,7 @@ import { useSettlementStore, useForumStore, 解析副本天数, type SettlementP
  *
  * 完成情况全写在 `状态` 字段里: 主线 `已完成`、支线 1 条 `已完成`（另一条 `进行中`）、
  * 隐藏任务 1 条 `已完成`、成就 1 条 `已达成`（1★, 另一条 `未达成`）。
- * 于是期望: 星和 1（<5）、完成支线 1 → 评价 **C**; 完成清单 4 条; 副本天数 3（`客观时间: '3天'`）。
+ * 于是期望: 星和 1（<5）、完成支线 1 → 评价 **B**; 完成清单 4 条; 副本天数 3（`客观时间: '3天'`）。
  */
 const 契约者变量 = {
   当前副本元数据: { 副本名称: '血色黎明' },
@@ -44,7 +43,8 @@ const 契约者变量 = {
   经济: { UP: 77 },
   职业: { PEXP_当前: 100, 职业等级: 5, PEXP_升级所需: 200 },
   当前时间: { 现实日期: '2025年5月10日', 现实时间: '凌晨00:01', 客观时间: '3天' },
-  赛季信息: { 当前副本周期: 3 },
+  赛季信息: { 当前赛季: 49, 当前副本周期: 3 },
+  当前世界: '副本',
   资格分: 100,
   背包: { 血刃: { 数量: 1 } },
   小队: { 成员: {} },
@@ -56,7 +56,7 @@ let 存档: any;
 /** 本文件挂到 globalThis 上的构建期全局（照原值还原, 见 afterEach） */
 const 桩键 = [
   'Mvu', 'waitGlobalInitialized', 'getCurrentMessageId', 'toastr', '$', 'triggerSlash',
-  'getVariables', 'generateRaw', 'fetch',
+  'getVariables', 'generateRaw', 'fetch', 'SillyTavern',
 ] as const;
 let 原值: Record<string, unknown> = {};
 
@@ -68,7 +68,8 @@ beforeEach(() => {
   setActivePinia(createPinia());
   原值 = {};
   for (const k of 桩键) 原值[k] = (globalThis as any)[k];
-  存档 = {};
+  存档 = { stat_data: { 契约者: _.cloneDeep(契约者变量) } };
+  (globalThis as any).SillyTavern = { getCurrentChatId: () => 'A' };
   (globalThis as any).Mvu = {
     getMvuData: () => 存档,
     replaceMvuData: async (mvu: any) => { 存档 = mvu; },
@@ -80,7 +81,7 @@ beforeEach(() => {
   (globalThis as any).triggerSlash = async () => {};
   // 阶段一读变量走的这一口（read契约者）; 阶段二调 AI 走 `generateRaw`（aiGenerate 的底层）——
   // 两者都是 spy, 好让「阶段一不发 AI 请求」能被正面断言而不是靠"没报错"倒推。
-  (globalThis as any).getVariables = () => ({ stat_data: { 契约者: 契约者变量 } });
+  (globalThis as any).getVariables = () => 存档;
   (globalThis as any).generateRaw = vi.fn(async () => '{"掉落物品":[]}');
   // 模拟直连受 CORS 限制，走回退 generateRaw 路径（避免测试发起真实 DNS/网络请求）
   (globalThis as any).fetch = vi.fn(async () => { throw new TypeError('fetch failed'); });
@@ -96,65 +97,14 @@ afterEach(() => {
 });
 
 describe('useSettlementStore · 写入后的状态与守卫', () => {
-  const 满骰 = () => (面数: number) => 面数;
-  const 输入 = {
-    评价等级: 'S' as const,
-    击杀: { 精英: 2, BOSS: 1, 隐藏BOSS: 1 },
-    副本天数: 3,
-    基础EXP汇总: 100,
-    基础UP汇总: 50,
-    完成的支线数: 2,
-    隐藏任务数: 2,
-    成就星数: [1, 3, 6],
-    天赋试炼次数: 1,
-    职业专属支线条数: 2,
-    CR: 5,
-    阶位: '三阶',
-    旧周期: 3,
-    旧资格分: 100,
-    现实日期: '2025年5月10日',
-  };
-  const 快照 = {
-    副本名称: '血色黎明',
-    当前EXP: 1234,
-    当前UP: 77,
-    当前RP: 40,
-    当前PEXP: 100,
-    军衔: '上等兵',
-    职业等级: 5,
-    PEXP_升级所需: 200,
-    当前CR: 5,
-    当前现实日期: '2025年5月10日',
-    当前现实时间: '凌晨00:01',
-    旧资格分: 100,
-    任务奖励: {},
-    已有背包: {},
-    // 2026-09-25 改后这三张清单都带 `状态`（完成与否只看它, 不再由 AI 报名单）,
-    // 且多了一张支线清单与主线状态 —— 夹具照着真快照补齐, 免得接线漏字段时这里照样绿。
-    成就清单: [],
-    隐藏任务清单: [],
-    支线清单: [],
-    主线状态: '已完成',
-    小队成员: [{ 名称: '阿澈', 当前EXP: 500, 当前UP: 9 }],
-  } as SettlementSnapshot;
-  // 阶段一 + 阶段二的容器: 2026-09-25 改后 `ai` 已不在预览里 ——
-  // 预览只存「阶段一的确定性结果」与「阶段二的掉落物品(`null` = 未生成)」,
-  // 给纯函数的判定容器由 store 现组装（`组装判定`）。
-  const 假物品 = [{ 名称: '血刃', 品质: '金色', 属性: 'STR+5', 效果: '流血', 数量: 1 }];
-
-  /** 一份「阶段一已完成、阶段二已生成、尚未写入」的预览 */
   function 新预览(): SettlementPreview {
+    const store = useSettlementStore();
+    expect(store.computeSettlementStage1()).toBe(true);
     return {
-      快照,
-      计算结果: computeSettlement(输入, 满骰()),
-      完成清单: [{ 类别: '主线', 名称: '血色的黎明', 奖励: '250 UP + 500 EXP' }],
-      评价依据: '已达成成就合计 10★ → A（成就 ≥10★）',
-      副本天数: 3,
-      掉落物品: 假物品,
+      ...store.settlement!,
+      掉落物品: [],
       面板: '<面板>',
       结算空间提示词: '（测试用）结算空间提示词\n第二行',
-      已写入: false,
-      写入完成: false,
     };
   }
 
@@ -236,20 +186,21 @@ describe('useSettlementStore · 写入后的状态与守卫', () => {
     expect(命令).toEqual(['/setinput （测试用）结算空间提示词 第二行']);
   });
 
-  it('2026-09-25 改: 写入的字段里**没有**称号与副本经历（改由正文 AI 补写）', async () => {
-    // 这条钉的是「写入清单真的少了那两项」: 面板/存档的称号与正文 AI 写的称号必须是同一个,
-    // 所以模块这一侧一个都不能写 —— 一旦有人把它们加回 buildSettlementWrites, 这里即红。
+  it('首次发奖同步保存赛果与已结，不改称号或清场', async () => {
     const store = useSettlementStore();
     store.settlement = 新预览();
     expect(await store.writeSettlement()).toBe(true);
     const 契约者 = 存档.stat_data.契约者;
     expect(契约者.头部.称号).toBeUndefined();
-    expect(契约者.副本经历).toBeUndefined();
+    expect(契约者.副本经历['血色黎明 S49 C3'].简要说明).toMatch(/^【赛果 S49 C3 普通 R0】/);
+    expect(契约者.当前副本任务.主线任务.说明).toContain('CR50 T3 L41 已结】');
+    expect(契约者.当前副本任务.主线任务.名称).toBe('血色的黎明');
+    expect(契约者.赛季信息.当前副本周期).toBe(3);
     // 反退化: 该写的仍然在（否则「不写称号」在「整份写入都空转」下也会绿）
     expect(契约者.头部.EXP_当前).toBe(1234 + store.settlement!.计算结果.最终EXP);
   });
 
-  it('阶段二未生成时**拒绝写入**（写入一次性, 还会清空副本资料 —— 那时物品再也写不进去）', async () => {
+  it('阶段二未生成时拒绝写入', async () => {
     const store = useSettlementStore();
     const p = 新预览();
     p.掉落物品 = null;
@@ -261,8 +212,73 @@ describe('useSettlementStore · 写入后的状态与守卫', () => {
     expect(store.settlement!.写入完成).toBe(false);
     expect(store.settlement!.已写入).toBe(false);
     // 反退化: 同一份预览补上物品就能写 —— 否则上面那句在「写入恒失败」下也绿
-    store.settlement!.掉落物品 = 假物品;
+    store.settlement!.掉落物品 = [];
     expect(await store.writeSettlement()).toBe(true);
+  });
+
+  it('双击、刷新、重新进入和旧预览回放都只能发奖一次', async () => {
+    const store = useSettlementStore();
+    const 写入 = vi.spyOn(Mvu, 'replaceMvuData');
+    store.settlement = 新预览();
+    const 旧预览 = _.cloneDeep(store.settlement);
+    expect(await Promise.all([store.writeSettlement(), store.writeSettlement()])).toEqual([true, false]);
+    const 余额 = 存档.stat_data.契约者.经济.UP;
+    store.reset();
+    expect(store.computeSettlementStage1()).toBe(false);
+    expect(store.lastError).toContain('已结');
+    setActivePinia(createPinia());
+    const 重新进入 = useSettlementStore();
+    expect(重新进入.computeSettlementStage1()).toBe(false);
+    重新进入.settlement = 旧预览;
+    expect(await 重新进入.writeSettlement()).toBe(false);
+    // 即使重入时丢掉了首行，已落档赛果也拦住重复入账。
+    存档.stat_data.契约者.当前副本任务.主线任务.说明 = '打进钟楼';
+    expect(重新进入.computeSettlementStage1()).toBe(false);
+    expect(写入).toHaveBeenCalledTimes(1);
+    expect(存档.stat_data.契约者.经济.UP).toBe(余额);
+  });
+
+  it.each(['聊天', '场次', '已结', '余额', '战绩', '背包', '任务'])('提交前复核%s', async 项 => {
+    const c = 存档.stat_data.契约者;
+    const 主线 = c.当前副本任务.主线任务;
+    主线.说明 = '【本场 S49 C3 普通 R0 CR43 T1 L18 在场】\n【战绩 精英0 首领0 隐藏0 濒死0】\n打进钟楼';
+    const store = useSettlementStore();
+    store.settlement = 新预览();
+    const replace = vi.spyOn(Mvu, 'replaceMvuData');
+    if (项 === '聊天') (globalThis as any).SillyTavern.getCurrentChatId = () => 'B';
+    if (项 === '场次') 主线.说明 = 主线.说明.replace('C3', 'C2');
+    if (项 === '已结') 主线.说明 = 主线.说明.replace('在场', '已结');
+    if (项 === '余额') c.经济.UP++;
+    if (项 === '战绩') 主线.说明 = 主线.说明.replace('首领0', '首领1');
+    if (项 === '背包') c.背包.血刃.数量++;
+    if (项 === '任务') c.当前副本任务.支线任务.收集物资.状态 = '进行中';
+    const before = _.cloneDeep(c);
+    expect(await store.writeSettlement()).toBe(false);
+    expect(replace).not.toHaveBeenCalled();
+    expect(存档.stat_data.契约者).toEqual(before);
+  });
+
+  it('跨季迟结按旧场锁定难度发奖，头部用实时 CR，旧季分只归档', async () => {
+    const c = 存档.stat_data.契约者;
+    c.赛季信息 = { 当前赛季: 50, 当前副本周期: 1 };
+    c.头部.CR = 4.3;
+    c.其他契约者名单 = { 夏: { 状态: '存活' } };
+    c.副本经历 = { 血色黎明: { 评价等级: 'A', 简要说明: '旧记录' } };
+    const note = '【本场 S49 C10 终期 R15 CR30 T1 L18 在场】\n【战绩 精英2 首领0 隐藏0 濒死0】\n【RP已领=影狼2】\n打进钟楼';
+    c.当前副本任务.主线任务.说明 = note;
+    const store = useSettlementStore();
+    store.settlement = 新预览();
+    expect(store.settlement.计算结果).toMatchObject({ CR态度: '观察', 位阶修正: 1, 新周期: 1, 新资格分: 100 });
+    expect(await store.writeSettlement()).toBe(true);
+    const after = 存档.stat_data.契约者;
+    expect(after.当前副本任务.主线任务.说明).toBe(note.replace('在场', '已结'));
+    expect(after.头部.CR).toBe(4.3);
+    expect(after.资格分).toBe(100);
+    expect(after.副本经历.血色黎明.简要说明).toBe('旧记录');
+    expect(after.副本经历['血色黎明 S49 C10'].简要说明).toMatch(/^【赛果 S49 C10 终期 R15】.*资格分\+\d+/);
+    expect(after.其他契约者名单).toEqual(c.其他契约者名单);
+    expect(after.赛季信息).toEqual(c.赛季信息);
+    expect(after.当前时间).toEqual(c.当前时间);
   });
 });
 
@@ -291,16 +307,16 @@ describe('结算两阶段 · 阶段一纯脚本 / 阶段二只生成物品', () 
     ]);
     // 每条都带上奖励原文（阶段二生成物品的唯一依据）
     expect(p.完成清单[1].奖励).toBe('30 UP + 60 EXP + 1 RP');
-    // 3) 评价: 星和 1（<5）、完成支线 1 → C
-    expect(p.计算结果.评价等级).toBe('C');
+    // 3) 评价: 星和 1、完成支线 1 → B
+    expect(p.计算结果.评价等级).toBe('B');
     expect(p.评价依据).toContain('支线');
     // 4) 资源清单（与写入同源的那一份）: 基础 = 主线 500/250 + 支线 60/30 + 隐藏 150/80 + 成就 40/20
     expect(p.计算结果.基础EXP汇总).toBe(500 + 60 + 150 + 40);
     expect(p.计算结果.基础UP汇总).toBe(250 + 30 + 80 + 20);
-    expect(p.计算结果.最终EXP).toBe(Math.round(750 * 1.0 * 1.5 * 3));   // C 级 ×1.0, CR5→关注 ×1.5, 三阶 ×3
-    expect(p.计算结果.最终UP).toBe(Math.round(380 * 1.0 * 1.5 * 3));
-    expect(p.计算结果.新周期).toBe(4);
-    // 副本天数来自变量的 `客观时间: '3天'`，按 24:1 换算为 +3 现实小时（凌晨00:01 未跨日 → 仍为 5月10日）
+    expect(p.计算结果.最终EXP).toBe(Math.round(750 * 1.2 * 1.5 * 3));   // B 级 ×1.2, CR5→关注 ×1.5, 三阶 ×3
+    expect(p.计算结果.最终UP).toBe(Math.round(380 * 1.2 * 1.5 * 9));
+    expect(p.计算结果.新周期).toBe(3);
+    // 结算和滞留不推进现实日期。
     expect(p.计算结果.新现实日期).toBe('2025年5月10日');
     // 5) 中间态: 物品 / 面板 / 提示词都还没有 —— 它们要等阶段二
     expect(p.掉落物品).toBeNull();
@@ -308,9 +324,23 @@ describe('结算两阶段 · 阶段一纯脚本 / 阶段二只生成物品', () 
     expect(p.结算空间提示词).toBeNull();
   });
 
-  it('阶段一: 主线未完成 → F 抹杀, 仍然不发 AI 请求、不产出预览', () => {
+  it('日常未达标仅发已完成项目，同名成就与支线独立核算', () => {
+    const c = JSON.parse(JSON.stringify(契约者变量));
+    c.当前副本任务.主线任务.说明 = '【日常结算】';
+    c.当前副本任务.主线任务.状态 = '失败';
+    c.当前副本任务.副本成就 = { 收集物资: c.当前副本任务.副本成就.初见 };
+    (globalThis as any).getVariables = () => ({ stat_data: { 契约者: c } });
+    const store = useSettlementStore();
+    expect(store.computeSettlementStage1()).toBe(true);
+    const result = store.settlement!.计算结果;
+    expect(result.评价等级).toBe('D');
+    expect(result.最终EXP).toBe(Math.round((60 + 150 + 40) * 0.7 * 1.5 * 3));
+    expect(result.最终UP).toBe(Math.round((30 + 80 + 20) * 0.7 * 1.5 * 9));
+  });
+
+  it('阶段一: 主线失败 → F 抹杀, 仍然不发 AI 请求、不产出预览', () => {
     const 主线没完成 = JSON.parse(JSON.stringify(契约者变量));
-    主线没完成.当前副本任务.主线任务.状态 = '进行中';
+    主线没完成.当前副本任务.主线任务.状态 = '失败';
     (globalThis as any).getVariables = () => ({ stat_data: { 契约者: 主线没完成 } });
 
     const store = useSettlementStore();
@@ -337,7 +367,7 @@ describe('结算两阶段 · 阶段一纯脚本 / 阶段二只生成物品', () 
     // 提示词只给「生成物品所需」的东西: 完成清单+奖励原文 / 评价与 CR 态度 / 聊天记录 / 世界书
     const 提示词 = ((globalThis as any).generateRaw.mock.calls[0][0] as any).user_input as string;
     expect(提示词).toContain('30 UP + 60 EXP + 1 RP');    // 奖励原文
-    expect(提示词).toContain('- 评价等级: C');
+    expect(提示词).toContain('- 评价等级: B');
     expect(提示词).toContain('- 结算前回廊态度（CR态）: 关注');
     expect(提示词).toContain('（未读取到聊天记录）');
     // **不塞数值结果**: 阶段一算出来的那些数一个都不该出现在这里
@@ -414,7 +444,7 @@ describe('结算两阶段 · 阶段一纯脚本 / 阶段二只生成物品', () 
     expect(await store.generateItems()).toBe(false);
     expect(store.lastError).toContain('配置 API');
     expect(store.settlement!.掉落物品).toBeNull();
-    expect(store.settlement!.计算结果.评价等级).toBe('C');   // 阶段一的成果没被这次失败抹掉
+    expect(store.settlement!.计算结果.评价等级).toBe('B');   // 阶段一的成果没被这次失败抹掉
   });
 
   it('没有任何预览时, 阶段二拒绝（请先完成阶段一）', async () => {

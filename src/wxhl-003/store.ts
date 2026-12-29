@@ -1,8 +1,7 @@
 import {
   type ForumThread,
   type ForumPost,
-  INITIAL_THREADS,
-  RANK_BOARDS,
+  DUNGEON_MATCH_POOL,
   type CareerPlan,
   type CareerRoadmap,
   type PlanType,
@@ -12,7 +11,22 @@ import {
   CAREER_SYSTEM_RULES,
   CORE_WORLD,
 } from './data';
-import { buildRefreshPrompt, buildRepliesPrompt, buildThreadDetailPrompt, type ForumSectionKey } from './forumPrompts';
+import { personalStanding } from './forumRank';
+import {
+  buildPlayerSlots,
+  buildRefreshPrompt,
+  buildRepliesPrompt,
+  buildThreadDetailPrompt,
+  normalizeForumStyle,
+  type ForumSectionKey,
+} from './forumPrompts';
+import {
+  duplicateThread, forumText, matchesPlayer, parseForumSlots, parseForumThreads,
+  THREAD_MIN, THREAD_TARGET, validInfluenceEvents, type ForumDraft, type InfluenceEvent,
+} from './forumParser';
+import {
+  hasPlayerContent, loadForumCache, saveForumCache, type CachedThread, type ForumCache,
+} from './forumStorage';
 import { WORKSHOP_WORLDBOOK_NAME, PvPSaveSchema, type WorkshopCard, type PvPSave } from './data';
 import {
   extractContractSave,
@@ -22,6 +36,7 @@ import {
   buildBattleIntroMessage,
 } from './workshop';
 import {
+  CONTRACTOR_COUNTS,
   rollRewards,
   rollDie,
   归一位阶,
@@ -32,31 +47,54 @@ import {
   type RollRecord,
 } from './dice';
 import {
+  DUNGEON_RULE_KEYS,
+  PARTIAL_KEEP_RULE_KEYS,
   applyTaggedOverrides,
   dungeonRuleConfigFromRecord,
+  dungeonRuleEnabled,
   normalizeDungeonRuleConfig,
   rollBuildWithRules,
   type DungeonRuleConfig,
   type DungeonRuleFieldKey,
   type TaggedOverrides,
 } from './dungeonTagged';
-import { 敌人锚定, 生机评估 } from './crTable';
+import { 成长定级, 生机评估, 解析本场 } from './crTable';
+import { 入场锁档, 结算场次 } from './sessionLock';
 import { validateDrops, validateDungeonRewards } from './settlementValidation';
 import {
   DungeonGenResultSchema,
+  ThreeChoiceResultSchema,
   assemblePanelText,
   mapToVariables,
+  parsePastDungeons,
+  军衔档位,
   点名缺席者,
   剥离成就前缀,
   ALIGNMENTS,
   默认阵营偏向,
   type Alignment,
   type DungeonGenResult,
+  type DungeonRouteKey,
+  type PastDungeonRecord,
   type PlayerBrief,
+  type RouteMetaInfo,
   CURRENCY_PER_UP,
   currencyItemName,
 } from './dungeonRules';
-import { buildDungeonPrompt, buildEnterPrompt, buildEnemyPrompt } from './dungeonGen';
+import {
+  buildDungeonPrompt,
+  buildEnterPrompt,
+  buildEnemyPrompt,
+  buildFreeTextPrompt,
+  buildThreeChoicePrompt,
+} from './dungeonGen';
+import {
+  normalizeSameSessionTarget,
+  resolveSameSessionTargets,
+  type SameSessionTarget,
+  type TargetLookupResult,
+} from './dungeonTarget';
+import { checkDesignatedOverflow, validateDungeonRoster } from './dungeonRoster';
 import { buildEventSection } from './dungeonEvents';
 import {
   EnemyGenResultSchema,
@@ -69,6 +107,7 @@ import {
   prepareEnemyResponse,
   planEmptySlotRepair,
   applyEmptySlotRepair,
+  应用世界敌意到敌人变量,
   type GeneratedEnemy,
 } from './enemyRules';
 import {
@@ -78,10 +117,8 @@ import {
   汇总基础奖励,
   assembleSettlementPanel,
   buildSettlementWrites,
-  成就星数,
   存在条目数,
-  判定评价等级,
-  评价依据文本,
+  评定通关,
   type SettlementGenResult,
   type SettlementSnapshot,
   type SettlementComputed,
@@ -109,6 +146,7 @@ export interface Profile<T> {
 }
 
 export interface Settings {
+  forumStylePrompt: string;
   apiMode: 'single' | 'multi';
   primary: ApiConfig;
   secondary: ApiConfig;
@@ -155,6 +193,7 @@ function load(): Settings {
     if (r) {
       const p = JSON.parse(r);
       return {
+        forumStylePrompt: normalizeForumStyle(typeof p.forumStylePrompt === 'string' ? p.forumStylePrompt : ''),
         apiMode: p.apiMode || 'single',
         primary: { ...defApi(), ...p.primary },
         secondary: { ...defApi(), ...p.secondary },
@@ -172,6 +211,7 @@ function load(): Settings {
     }
   } catch (_) {}
   return {
+    forumStylePrompt: '',
     apiMode: 'single',
     primary: defApi(),
     secondary: defApi(),
@@ -212,14 +252,18 @@ const THREAD_LIST_SCHEMA = {
         items: {
           type: 'object',
           properties: {
-            title: { type: 'string' },
+            // 公共 schema 净化器会递归移除 title 元数据，论坛在传输层使用中文别名。
+            标题: { type: 'string' },
             preview: { type: 'string' },
             author: { type: 'string' },
+            replies: { type: 'number' },
+            time: { type: 'string' },
+            tag: { type: 'string' },
             hotComment: { type: 'string' },
             hotAuthor: { type: 'string' },
             hotLikes: { type: 'number' },
           },
-          required: ['title', 'preview', 'author', 'hotComment', 'hotAuthor', 'hotLikes'],
+          required: ['标题', 'preview', 'author', 'replies', 'time', 'tag', 'hotComment', 'hotAuthor', 'hotLikes'],
         },
       },
     },
@@ -383,6 +427,7 @@ export async function aiGenerate(
   cfg: ApiConfig,
   userInput: string,
   jsonSchema?: { name: string; value: Record<string, any> },
+  isCurrent?: () => boolean,
 ): Promise<string> {
   if (!cfg.url || !cfg.apiKey) throw new Error('API 未配置');
 
@@ -394,12 +439,14 @@ export async function aiGenerate(
   let lastErr = '';
   let schema已降级 = 端点拒收过子schema.has(端点键(cfg));
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (isCurrent && !isCurrent()) throw new Error('论坛请求已失效');
     try {
       console.info('[wxhl003] 第' + (attempt + 1) + '次调用(直连) model:', cfg.model);
       let text = '';
       try {
         text = await directFetchChat(cfg, prompt, jsonSchema && !schema已降级 ? jsonSchema : null);
       } catch (fetchErr: any) {
+        if (isCurrent && !isCurrent()) throw fetchErr;
         if (!fetchErr?.__wxhlNetworkErr || typeof generateRaw !== 'function') throw fetchErr;
         console.warn('[wxhl003] 直连 fetch 受 CORS/网络限制，回退 generateRaw:', fetchErr.message);
         const config: any = {
@@ -427,9 +474,11 @@ export async function aiGenerate(
           throw rawErr;
         }
       }
+      if (isCurrent && !isCurrent()) throw new Error('论坛请求已失效');
       console.info('[wxhl003] 返回长度:', text.length);
 
-      if (!jsonSchema) return text;
+      // 论坛列表自行抢救残缺数组并按槽补缺，不能在公共 JSON 校验处整批重发。
+      if (!jsonSchema || jsonSchema === THREAD_LIST_SCHEMA) return text;
 
       try {
         extractJSON(text);
@@ -448,6 +497,7 @@ export async function aiGenerate(
         throw new Error('AI 连续3次返回了非 JSON 格式。可能此 API 不支持 json_schema。原始回复: ' + text.slice(0, 300));
       }
     } catch (e: any) {
+      if (isCurrent && !isCurrent()) throw e;
       lastErr = e?.message || String(e);
       if (e?.__wxhlFatal || e?.__wxhlStatus === 401 || e?.__wxhlStatus === 403) break;
       if (jsonSchema && !schema已降级 && (结构化输出被拒(lastErr) || /\b422\b|json_schema|additionalProperties/i.test(lastErr))) {
@@ -473,9 +523,9 @@ export const useForumStore = defineStore('forum', () => {
   watchEffect(() => save({ ...settings }));
 
   const activeSection = ref('complaints');
-  const threads = ref<ForumThread[]>([...INITIAL_THREADS]);
+  const threads = ref<CachedThread[]>([]);
   const rankIndex = ref(0);
-  const playerRank = ref<{ rank: number; name: string; lv: string; team: string } | null>(null);
+  const playerRank = ref('');
   const rankRefreshing = ref(false);
   const refreshing = ref(false);
   const generating = ref(false);
@@ -487,9 +537,105 @@ export const useForumStore = defineStore('forum', () => {
   const loadingModels = ref(false);
   const allWorldbookNames = ref<string[]>([]);
   const worldbookLoaded = ref(false);
-  const influenceEvents = ref<{ event: string; impact: string; section: string; nickname?: string }[]>([]);
+  const influenceEvents = ref<InfluenceEvent[]>([]);
   const influenceAnalyzing = ref(false);
   const influenceError = ref('');
+  const requirePlayerPosts = ref(false);
+  const storageError = ref('');
+  const ready = ref(false);
+  let chatId = '';
+  let switchEpoch = 0;
+  let listener: EventOnReturn | undefined;
+  const requests = { refresh: 0, detail: 0, replies: 0, influence: 0 };
+
+  function currentChat() {
+    return SillyTavern.getCurrentChatId() || '';
+  }
+
+  function startRequest(kind: keyof typeof requests) {
+    const id = chatId;
+    const epoch = switchEpoch;
+    const requestId = ++requests[kind];
+    return () => ready.value && epoch === switchEpoch && id === currentChat() && requestId === requests[kind];
+  }
+
+  function resetForum() {
+    ready.value = false;
+    ++switchEpoch;
+    chatId = '';
+    threads.value = [];
+    influenceEvents.value = [];
+    requirePlayerPosts.value = false;
+    refreshing.value = generating.value = replying.value = influenceAnalyzing.value = false;
+    playerRank.value = lastError.value = influenceError.value = storageError.value = '';
+  }
+
+  function loadChat() {
+    resetForum();
+    try {
+      chatId = currentChat();
+      if (!chatId) throw new Error('请先打开聊天');
+      const cache = loadForumCache();
+      threads.value = cache.threads;
+      influenceEvents.value = cache.influenceEvents;
+      requirePlayerPosts.value = cache.requirePlayerPosts;
+      ready.value = true;
+    } catch (e: any) {
+      storageError.value = '论坛读取失败：' + e.message;
+    }
+  }
+
+  function init(onChatChanged?: () => void) {
+    if (listener) return;
+    loadChat();
+    listener = eventOn(tavern_events.CHAT_CHANGED, () => {
+      loadChat();
+      onChatChanged?.();
+    });
+  }
+
+  function disposeForum() {
+    listener?.stop();
+    listener = undefined;
+    resetForum();
+  }
+
+  // 先保存候选快照，再发布给界面。保留已打开帖子的引用，避免裁剪后详情和列表分叉。
+  function commit(patch: Partial<ForumCache>, validate?: (cache: ForumCache) => void): boolean {
+    if (!ready.value || chatId !== currentChat()) return false;
+    try {
+      const cache = saveForumCache({
+        version: 1, threads: threads.value, influenceEvents: influenceEvents.value,
+        requirePlayerPosts: requirePlayerPosts.value, ...patch,
+      }, validate);
+      const existing = new Map(threads.value.map(t => [t.id, t]));
+      threads.value = cache.threads.map(t => {
+        const prior = existing.get(t.id);
+        if (!prior || prior === t) return t;
+        if (!t.posts) delete prior.posts;
+        return Object.assign(prior, t);
+      });
+      influenceEvents.value = cache.influenceEvents;
+      requirePlayerPosts.value = cache.requirePlayerPosts;
+      storageError.value = '';
+      return true;
+    } catch (e: any) {
+      storageError.value = '论坛保存失败：' + e.message;
+      return false;
+    }
+  }
+
+  function setRequirePlayerPosts(enabled: boolean) {
+    if (enabled !== requirePlayerPosts.value && commit({ requirePlayerPosts: enabled })) {
+      ++requests.refresh;
+      refreshing.value = false;
+    }
+  }
+
+  function setForumStyle(style: string) {
+    settings.forumStylePrompt = normalizeForumStyle(style);
+    save(settings);
+  }
 
   // ---- Models & Test ----
   async function fetchModels(cfg: ApiConfig) {
@@ -594,39 +740,16 @@ export const useForumStore = defineStore('forum', () => {
     return 出;
   }
 
-  // ---- 读取玩家变量 ----
-  function readPlayerData(): string {
+  function recentForumStory(count: number) {
     try {
-      let vars: any = {};
-      try {
-        const mid = typeof getCurrentMessageId === 'function' ? getCurrentMessageId() : -1;
-        if (mid && mid !== -1) vars = getVariables?.({ type: 'message', message_id: mid }) ?? {};
-      } catch (_) {}
-      if (!vars?.stat_data?.契约者) {
-        try {
-          vars = getVariables?.({ type: 'message', message_id: -1 }) ?? {};
-        } catch (_) {}
-      }
-      if (!vars?.stat_data?.契约者) {
-        try {
-          vars = getVariables?.({ type: 'chat' }) ?? {};
-        } catch (_) {}
-      }
-      const character = vars?.stat_data?.契约者;
-      if (!character) return '';
-
-      const parts: string[] = [];
-      const h = character?.头部;
-      if (h?.姓名) parts.push('契约者: ' + h.姓名);
-      if (h?.等级) parts.push('等级: Lv.' + h.等级);
-      if (h?.阶位) parts.push('阶位: ' + h.阶位);
-      if (h?.所属势力) parts.push('势力: ' + h.所属势力);
-      if (character?.职业?.名称)
-        parts.push('职业: ' + character.职业.名称 + (character.职业.稀有度 ? '(' + character.职业.稀有度 + ')' : ''));
-      if (character?.属性) parts.push('属性: ' + JSON.stringify(character.属性));
-      if (character?.称号) parts.push('称号: ' + JSON.stringify(character.称号));
-      return parts.join('\n');
-    } catch (_) {
+      const last = typeof getLastMessageId === 'function' ? getLastMessageId() : -1;
+      const range = last < 0 ? -1 : Math.max(0, last - count + 1) + '-' + last;
+      return getChatMessages(range)
+        .filter(m => m.role !== 'system')
+        .map(m => m.message.replace(/<(think|thinking|UpdateVariable)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+          .replace(/<[^>]*>/g, '').trim().slice(0, 350))
+        .filter(Boolean).join('\n');
+    } catch {
       return '';
     }
   }
@@ -650,17 +773,23 @@ export const useForumStore = defineStore('forum', () => {
 
   // ---- 提取玩家影响事件 ----
   async function extractInfluence() {
+    if (!ready.value || currentChat() !== chatId) return;
     const cfg = getActiveCfg(settings);
     if (!cfg.url || !cfg.apiKey) {
       influenceError.value = '请先在设置中配置API';
       return;
     }
+    const current = startRequest('influence');
     influenceAnalyzing.value = true;
     influenceError.value = '';
     try {
-      const playerData = readPlayerData();
-      const chat = readRecentChat(20);
+      const character = read契约者();
+      const playerData = character && JSON.stringify({
+        头部: character.头部, 职业: character.职业?.名称, 称号: character.称号, 属性: character.属性,
+      }).slice(0, 1200);
+      const chat = recentForumStory(20).slice(-4000);
       const wb = await getWorldbookContent();
+      if (!current()) return;
       const prompt = `你是无限回廊论坛的情报分析师。契约者最近在回廊中经历了一些事件，你需要判断哪些事件值得在论坛上被其他契约者讨论。
 
 【玩家当前状态】
@@ -683,204 +812,219 @@ ${wb || CORE_WORLD}
 - impact: 影响力评估（大/中/小 + 一句话理由）
 - section: 最适合讨论该事件的分区（complaints/intel/dungeon/build/trade 之一）
 - nickname: 其他契约者可能因此给该玩家起的称呼或称号（可选）`;
-      const raw = await aiGenerate(cfg, prompt, INFLUENCE_SCHEMA);
+      const raw = await aiGenerate(cfg, prompt, INFLUENCE_SCHEMA, current);
+      if (!current()) return;
       const data = extractJSON(raw);
-      const events: any[] = Array.isArray(data) ? data : data.events || [];
-      influenceEvents.value = events.filter(e => e && e.event && e.section);
+      const events = Array.isArray(data) ? data : data?.events;
+      if (!Array.isArray(events)) throw new Error('缺少玩家影响事件列表');
+      commit({ influenceEvents: validInfluenceEvents(events) });
     } catch (e: any) {
-      influenceError.value = e.message || '分析失败';
+      if (current()) influenceError.value = e.message || '分析失败';
     } finally {
-      influenceAnalyzing.value = false;
+      if (current()) influenceAnalyzing.value = false;
     }
+  }
+
+  function removeInfluence(index: number) {
+    if (influenceEvents.value[index]) updateInfluence(influenceEvents.value.filter((_, i) => i !== index));
   }
 
   function clearInfluence() {
-    influenceEvents.value = [];
+    updateInfluence([]);
+  }
+
+  function updateInfluence(events: InfluenceEvent[]) {
+    if (!commit({ influenceEvents: events })) return;
+    ++requests.influence;
+    ++requests.refresh;
+    refreshing.value = influenceAnalyzing.value = false;
     influenceError.value = '';
   }
 
-  // ---- Section refresh ----
+  function nextThreadId() {
+    return threads.value.reduce((id, t) => Math.max(id, t.id + 1), Date.now());
+  }
+
+  // 所有候选都留在请求内部，补缺过程中不动旧分区。
   async function refreshSection(sectionKey: string) {
+    if (!ready.value || currentChat() !== chatId) return;
     const cfg = getActiveCfg(settings);
     if (!cfg.url || !cfg.apiKey) {
       lastError.value = '请先在设置中配置API';
       return;
     }
+    const current = startRequest('refresh');
     refreshing.value = true;
     lastError.value = '';
     try {
+      const events = validInfluenceEvents(influenceEvents.value);
+      const players = requirePlayerPosts.value
+        ? buildPlayerSlots(events, read契约者(), events.length ? '' : recentForumStory(6))
+        : [];
+      const relevant = players.length ? [] : events.filter(e => !e.section || e.section === sectionKey);
+      const influence = relevant.length
+        ? '【最近圈内大事】请自然地讨论这些事件。\n' + relevant.map(e =>
+            '- ' + e.event + (e.impact ? '（影响力：' + e.impact + '）' : '') +
+            (e.nickname ? '——契约者被称作「' + e.nickname + '」' : ''),
+          ).join('\n')
+        : '';
       const wb = await getWorldbookContent();
-      // 按分区过滤玩家影响事件, 组装成一段上下文字符串
-      let influenceCtx = '';
-      if (influenceEvents.value.length > 0) {
-        const relevant = influenceEvents.value.filter(e => !e.section || e.section === sectionKey);
-        if (relevant.length > 0) {
-          influenceCtx =
-            '\n【最近圈内大事】\n' +
-            relevant
-              .map(
-                e =>
-                  '- ' +
-                  e.event +
-                  (e.impact ? '（影响力：' + e.impact + '）' : '') +
-                  (e.nickname ? '——契约者被称作「' + e.nickname + '」' : ''),
-              )
-              .join('\n') +
-            '\n请让生成的帖子自然地讨论这些事件，可以有部分帖子围绕这些大事展开。';
+      if (!current()) return;
+      const slots = Array.from({ length: THREAD_TARGET }, (_, i) => i + 1);
+      const accepted = new Map<number, ForumDraft>();
+      let missing = slots;
+      const style = settings.forumStylePrompt;
+      for (let round = 0; round <= 2; round++) {
+        const prompt = buildRefreshPrompt(sectionKey as ForumSectionKey, wb, influence, {
+          style, players, missing: round ? missing : undefined,
+          acceptedTitles: [...accepted.values()].map(t => t.title),
+        });
+        const raw = await aiGenerate(cfg, prompt, THREAD_LIST_SCHEMA, current);
+        if (!current()) return;
+        // 前两槽不可因为空项、重复或关联失败而左移。普通帖可以顺次填入普通空位。
+        const reserved = missing.filter(i => i <= players.length);
+        const rows = reserved.length ? parseForumSlots(raw) : parseForumThreads(raw);
+        for (let i = 0; i < reserved.length; i++) {
+          const slot = reserved[i];
+          const draft = rows[i];
+          if (draft && matchesPlayer(draft, players[slot - 1]) && !duplicateThread(draft, [...accepted.values()])) {
+            accepted.set(slot, draft);
+          }
         }
+        const ordinary = missing.slice(reserved.length);
+        for (const draft of rows.slice(reserved.length)) {
+          if (!ordinary.length) break;
+          if (!draft || duplicateThread(draft, [...accepted.values()])) continue;
+          if (players.some(player => matchesPlayer(draft, player))) continue;
+          accepted.set(ordinary.shift()!, draft);
+        }
+        const vacant = slots.filter(i => !accepted.has(i));
+        const required = vacant.filter(i => i <= players.length);
+        if (!required.length && accepted.size >= THREAD_MIN) break;
+        missing = accepted.size + required.length >= THREAD_MIN ? required : vacant;
       }
-      const prompt = buildRefreshPrompt(sectionKey as ForumSectionKey, wb, influenceCtx);
-      const raw = await aiGenerate(cfg, prompt, THREAD_LIST_SCHEMA);
-      const data = extractJSON(raw);
-      const posts: any[] = Array.isArray(data) ? data : data.threads || [];
-      if (posts.length === 0) throw new Error('生成的帖子为空');
-      threads.value = threads.value.filter(t => t.section !== sectionKey);
-      const maxId = Math.max(...threads.value.map(t => t.id), 0);
-      threads.value.push(
-        ...posts.map((p, i) => ({
-          id: maxId + i + 1,
-          section: sectionKey,
-          title: p.title || '无标题',
-          preview: p.preview || '',
-          author: p.author || '匿名',
-          replies: Math.floor(Math.random() * 80) + 10,
-          time: '刚刚',
-          hotComment: p.hotComment || '',
-          hotAuthor: p.hotAuthor || '匿名',
-          hotLikes: p.hotLikes || 0,
-        })),
-      );
+      if (players.some((_, i) => !accepted.has(i + 1))) throw new Error('前两条玩家帖关联校验失败，已保留原列表');
+      if (accepted.size < THREAD_MIN) throw new Error(`仅获得 ${accepted.size} 条有效帖，至少需要 6 条，已保留原列表`);
+
+      const firstId = nextThreadId();
+      const generated = slots.filter(slot => accepted.has(slot)).map((slot, index) => ({
+        ...accepted.get(slot)!, id: firstId + index, section: sectionKey,
+      }));
+      const keep = threads.value.filter(t => t.section !== sectionKey || hasPlayerContent(t));
+      // 含手发回复的旧 AI 帖也占缓存名额，优先保留前两槽。
+      const protectedCount = keep.filter(t => t.section === sectionKey && t.author !== '我').length;
+      const batch = generated.slice(0, THREAD_TARGET - protectedCount);
+      commit({ threads: [...batch, ...keep] }, cache => {
+        const ids = new Set(cache.threads.map(t => t.id));
+        if (batch.length < players.length || batch.length + protectedCount < THREAD_MIN ||
+            !batch.length || batch.some(t => !ids.has(t.id))) {
+          throw new Error('缓存空间不足，已保留原列表');
+        }
+      });
     } catch (e: any) {
-      lastError.value = e.message || '刷新失败';
+      if (current()) lastError.value = e.message || '刷新失败';
     } finally {
-      refreshing.value = false;
+      if (current()) refreshing.value = false;
     }
   }
 
+  function forumTime(now: number, offset = 0) {
+    const d = new Date(now - offset * 60000);
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function updatePosts(thread: ForumThread, posts: ForumPost[]) {
+    if (!threads.value.includes(thread)) return false;
+    return commit({
+      threads: threads.value.map(t => t.id === thread.id ? { ...t, posts, replies: posts.length - 1 } : t),
+    }, cache => {
+      if (!cache.threads.find(t => t.id === thread.id)?.posts?.length) throw new Error('帖子详情超过缓存容量');
+    });
+  }
+
+  function appendComment(posts: ForumPost[], row: { author?: string; content?: string }, depth: number, now: number) {
+    const content = forumText(row?.content);
+    if (!content) return;
+    const floor = posts.length + 1;
+    const author = forumText(row.author);
+    posts.push({ id: now + floor, floor, author: author && author !== '我' ? author : '匿名',
+      time: forumTime(now, 2 * floor), content, depth });
+  }
+
   async function generateThreadDetail(thread: ForumThread) {
+    if (!ready.value || chatId !== currentChat() || !threads.value.includes(thread) || thread.posts?.length || thread.author === '我') return;
     const cfg = getActiveCfg(settings);
     if (!cfg.url || !cfg.apiKey) {
       lastError.value = '请先在设置中配置API';
       return;
     }
+    const current = startRequest('detail');
     generating.value = true;
     lastError.value = '';
     try {
       const wb = await getWorldbookContent();
+      if (!current() || !threads.value.includes(thread)) return;
       const raw = await aiGenerate(
         cfg,
-        buildThreadDetailPrompt(thread.section as ForumSectionKey, thread, wb),
-        THREAD_DETAIL_SCHEMA,
+        buildThreadDetailPrompt(thread.section as ForumSectionKey, thread, wb, settings.forumStylePrompt),
+        THREAD_DETAIL_SCHEMA, current,
       );
+      if (!current() || !threads.value.includes(thread)) return;
       const data = extractJSON(raw);
-      const posts: ForumPost[] = [];
-      let floor = 1;
       const now = Date.now();
-      const ts = (off = 0) => {
-        const d = new Date(now - off * 60000);
-        return (
-          d.getMonth() +
-          1 +
-          '月' +
-          d.getDate() +
-          '日 ' +
-          String(d.getHours()).padStart(2, '0') +
-          ':' +
-          String(d.getMinutes()).padStart(2, '0')
-        );
-      };
-      posts.push({
-        id: now,
-        floor: floor++,
-        author: thread.author,
-        time: ts(0),
-        content: data.fullContent || thread.preview,
-        depth: 0,
-      });
+      const posts: ForumPost[] = [{
+        id: now, floor: 1, author: thread.author, time: forumTime(now),
+        content: forumText(data.fullContent) || thread.preview, depth: 0,
+      }];
       for (const c of data.comments || []) {
-        posts.push({
-          id: now + floor,
-          floor: floor++,
-          author: c.author || '匿名',
-          time: ts(3 * floor),
-          content: c.content || '',
-          depth: 1,
-        });
-        for (const r of c.replies || []) {
-          posts.push({
-            id: now + floor,
-            floor: floor++,
-            author: r.author || '匿名',
-            time: ts(3 * floor),
-            content: r.content || '',
-            depth: 2,
-          });
-        }
+        appendComment(posts, c, 1, now);
+        for (const r of c.replies || []) appendComment(posts, r, 2, now);
       }
-      thread.posts = posts;
-      thread.replies = posts.length - 1;
+      updatePosts(thread, posts);
     } catch (e: any) {
-      lastError.value = e.message || '生成失败';
+      if (current() && threads.value.includes(thread)) lastError.value = e.message || '生成失败';
     } finally {
-      generating.value = false;
+      if (current()) generating.value = false;
     }
   }
 
+  function addReply(thread: ForumThread, text: string) {
+    if (!text.trim() || !thread.posts?.length) return false;
+    const now = Date.now();
+    return updatePosts(thread, [
+      ...thread.posts,
+      { id: now, floor: thread.posts.length + 1, author: '我', time: forumTime(now), content: text.trim(), depth: 1 },
+    ]);
+  }
+
   async function generateReplies(thread: ForumThread) {
+    if (!ready.value || chatId !== currentChat() || !threads.value.includes(thread)) return;
     const cfg = getActiveCfg(settings);
-    if (!cfg.url || !cfg.apiKey || !thread.posts || thread.posts.length === 0) return;
+    if (!cfg.url || !cfg.apiKey || !thread.posts?.length) return;
+    const current = startRequest('replies');
     replying.value = true;
     lastError.value = '';
     try {
       const context = thread.posts
-        .map(
-          p =>
-            '[#' +
-            p.floor +
-            ' ' +
-            p.author +
-            (p.depth && p.depth > 0 ? '(回复)' : '(楼主)') +
-            ']: ' +
-            p.content.slice(0, 300),
-        )
+        .map(p => `[#${p.floor} ${p.author}${p.depth ? '(回复)' : '(楼主)'}]: ${p.content.slice(0, 300)}`)
         .join('\n');
       const wb = await getWorldbookContent();
+      if (!current() || !threads.value.includes(thread)) return;
       const raw = await aiGenerate(
         cfg,
-        buildRepliesPrompt(thread.section as ForumSectionKey, thread, context, wb),
-        REPLY_LIST_SCHEMA,
+        buildRepliesPrompt(thread.section as ForumSectionKey, thread, context, wb, settings.forumStylePrompt),
+        REPLY_LIST_SCHEMA, current,
       );
+      if (!current() || !threads.value.includes(thread) || !thread.posts?.length) return;
       const data = extractJSON(raw);
-      const replies: any[] = Array.isArray(data) ? data : data.replies || [];
+      const posts = [...thread.posts];
       const now = Date.now();
-      const ts = (off = 0) => {
-        const d = new Date(now - off * 60000);
-        return (
-          d.getMonth() +
-          1 +
-          '月' +
-          d.getDate() +
-          '日 ' +
-          String(d.getHours()).padStart(2, '0') +
-          ':' +
-          String(d.getMinutes()).padStart(2, '0')
-        );
-      };
-      let floor = thread.posts.length + 1;
-      for (const r of replies) {
-        thread.posts!.push({
-          id: now + floor,
-          floor: floor++,
-          author: r.author || '匿名',
-          time: ts(2 * floor),
-          content: r.content || '',
-          depth: 1,
-        });
-      }
-      thread.replies = thread.posts.length - 1;
-    } catch (_) {
+      for (const r of Array.isArray(data) ? data : data.replies || []) appendComment(posts, r, 1, now);
+      if (posts.length > thread.posts.length) updatePosts(thread, posts);
+    } catch (e: any) {
+      if (current() && threads.value.includes(thread)) lastError.value = e.message || '加载回复失败';
     } finally {
-      replying.value = false;
+      if (current()) replying.value = false;
     }
   }
 
@@ -888,68 +1032,7 @@ ${wb || CORE_WORLD}
   function refreshRankings() {
     rankRefreshing.value = true;
     try {
-      let vars: any = {};
-      try {
-        const mid = typeof getCurrentMessageId === 'function' ? getCurrentMessageId() : -1;
-        if (mid && mid !== -1) vars = getVariables?.({ type: 'message', message_id: mid }) ?? {};
-      } catch (_) {}
-      if (!vars?.stat_data?.契约者) {
-        try {
-          vars = getVariables?.({ type: 'message', message_id: -1 }) ?? {};
-        } catch (_) {}
-      }
-      if (!vars?.stat_data?.契约者) {
-        try {
-          vars = getVariables?.({ type: 'chat' }) ?? {};
-        } catch (_) {}
-      }
-      let pd: any = vars?.stat_data?.契约者;
-      if (!pd && vars?.stat_data) {
-        for (const k of Object.keys(vars.stat_data)) {
-          const v = vars.stat_data[k];
-          if (v && typeof v === 'object' && (v.头部 || v.姓名 || v.等级)) {
-            pd = v;
-            break;
-          }
-        }
-      }
-      if (!pd) {
-        playerRank.value = null;
-        lastError.value = '未找到角色数据';
-        return;
-      }
-      const name = pd?.头部?.姓名 || pd?.姓名 || '';
-      const lv = Number(pd?.头部?.等级 || pd?.等级 || 0);
-      const team = pd?.头部?.所属势力 || pd?.所属势力 || pd?.势力 || '独立散人';
-      if (!name || lv <= 0) {
-        playerRank.value = null;
-        lastError.value = '未找到角色名或等级';
-        return;
-      }
-      let tier = 0;
-      if (lv <= 20) tier = 0;
-      else if (lv <= 40) tier = 1;
-      else if (lv <= 60) tier = 2;
-      else if (lv <= 80) tier = 3;
-      else tier = 4;
-      const board = RANK_BOARDS[tier];
-      let insertRank = board.items.length;
-      for (let i = 0; i < board.items.length; i++) {
-        if (lv >= Number(board.items[i].lv)) {
-          insertRank = i;
-          break;
-        }
-      }
-      if (insertRank < 10) {
-        playerRank.value = { rank: insertRank + 1, name: '「' + name + '」', lv: String(lv), team };
-        rankIndex.value = tier;
-        lastError.value = '';
-      } else {
-        playerRank.value = null;
-        lastError.value = '当前等级 Lv' + lv + ' 未进入' + board.key + '前十';
-      }
-    } catch (e: any) {
-      playerRank.value = null;
+      playerRank.value = personalStanding(read契约者());
     } finally {
       rankRefreshing.value = false;
     }
@@ -957,37 +1040,15 @@ ${wb || CORE_WORLD}
 
   // ---- 玩家发帖 ----
   function createThread(sectionKey: string, title: string, content: string) {
-    const now = Date.now();
-    const d = new Date(now);
-    const time =
-      d.getMonth() +
-      1 +
-      '月' +
-      d.getDate() +
-      '日 ' +
-      String(d.getHours()).padStart(2, '0') +
-      ':' +
-      String(d.getMinutes()).padStart(2, '0');
+    if (!title.trim() || !content.trim()) return;
+    const now = nextThreadId();
+    const time = forumTime(now);
     const thread: ForumThread = {
-      id: now,
-      section: sectionKey,
-      title: title.trim(),
-      preview: content.trim().slice(0, 80),
-      author: '我',
-      replies: 0,
-      time,
-      hotComment: '',
-      hotAuthor: '',
-      hotLikes: 0,
+      id: now, section: sectionKey, title: title.trim(), preview: content.trim().slice(0, 80),
+      author: '我', replies: 0, time, hotComment: '', hotAuthor: '', hotLikes: 0,
       posts: [{ id: now + 1, floor: 1, author: '我', time, content: content.trim(), depth: 0 }],
     };
-    // 插入到该分区列表顶部
-    threads.value = [thread, ...threads.value];
-    return thread;
-  }
-
-  function init() {
-    loadWorldbookList();
+    return commit({ threads: [thread, ...threads.value] }) ? threads.value[0] : undefined;
   }
 
   return {
@@ -1010,6 +1071,14 @@ ${wb || CORE_WORLD}
     influenceEvents,
     influenceAnalyzing,
     influenceError,
+    requirePlayerPosts: computed({ get: () => requirePlayerPosts.value, set: setRequirePlayerPosts }),
+    setRequirePlayerPosts,
+    setForumStyle,
+    storageError,
+    ready,
+    disposeForum,
+    removeInfluence,
+    addReply,
     init,
     loadWorldbookList,
     fetchModels,
@@ -2345,6 +2414,13 @@ export interface EnemySlot {
   已写入: boolean;
 }
 
+function 当前聊天id(): string {
+  try {
+    if (typeof SillyTavern !== 'undefined') return SillyTavern.getCurrentChatId() || '';
+  } catch (_) {}
+  return '';
+}
+
 /** 一次「掷骰 + 生成」的完整产物 */
 export interface RolledDungeon {
   id: number;
@@ -2392,6 +2468,41 @@ export interface RolledDungeon {
    * 两者不会打架 —— 升级只发生在结算流程里, 那之后玩家会重新掷骰, 掷骰与生成之间没有升级路径。
    */
   晋升试炼?: boolean;
+  /** 14.0 调度途径元数据（随机/三选一/旧本/自由文本/自选） */
+  途径信息?: RouteMetaInfo;
+  /** 同场指定互动对象（名称 + 互动关系倾向，供途径三/四与自选使用） */
+  同场目标?: SameSessionTarget;
+  /** 自选模式：掷骰时的自选覆盖快照（供 reroll 保留条件） */
+  customOverrides?: BuildOverrides;
+  /** 途径三/四：掷骰时选择的契约者人数档位（供 reroll 保留） */
+  contractorCountPick?: string;
+  /** 生成阶段解析出的同场对象快照（供 writeToSave 写入前复核复用） */
+  同场解析快照?: TargetLookupResult;
+  /** 最近一次名单/结构校验的告警列表（不阻断） */
+  rosterWarnings?: string[];
+}
+
+/** 途径二·三选一的一张候选卡片 */
+export interface ThreeChoiceSlot {
+  编号: number;
+  build: BuildRoll;
+  buildRecords: RollRecord[];
+  世界观名: string;
+  副本来源: string;
+  背景梗概: string;
+  切入时段: string;
+}
+
+/** 途径调度界面展示的实时档案摘要 */
+export interface RouteArchiveMeta {
+  副本周期: number;
+  阶位: string;
+  军衔: string;
+  阶位系数: number;
+  旧本费用: number;
+  少校及以上: boolean;
+  当前UP: number;
+  副本经历: PastDungeonRecord[];
 }
 
 function loadRolledDungeons(): RolledDungeon[] {
@@ -2421,7 +2532,7 @@ export function buildMatchPool(cr: number, 阶位: string): string {
   if (cr <= 4) {
     return `玩家 CR=${cr}（≤4）：请自由生成同阶契约者作为队友，**不要**从排行榜抓人。等级与玩家同阶相近。人数不足时可编同阶路人 NPC 契约者补足。`;
   }
-  const board = RANK_BOARDS[Math.min(4, idx)];
+  const board = DUNGEON_MATCH_POOL[Math.min(4, idx)];
   const lines = board.items.map(i => `- [${i.name}]${i.realName} Lv.${i.lv}（${i.team} · ${i.className}）`);
   return `玩家 CR=${cr}，阶位=${阶位}：【仅限同阶位匹配】——从【${board.title}】中挑选队友。CR 再高也不跨阶抬榜（CR10 炼狱同样只匹配同档）。榜单候选（称号/真名/职业/势力均已公开）：
 ${lines.join('\n')}
@@ -2439,13 +2550,6 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
   const dungeonRuleConfig = ref<DungeonRuleConfig>(normalizeDungeonRuleConfig(undefined));
   /** 当前已加载偏好的聊天 id; 换聊天后下次 refresh 才重读 */
   let 规则偏好已载入聊天: string | null = null;
-
-  function 当前聊天id(): string {
-    try {
-      if (typeof SillyTavern !== 'undefined') return SillyTavern.getCurrentChatId() || '';
-    } catch (_) {}
-    return '';
-  }
 
   function 规则偏好键(聊天id: string): string {
     return 'wxhl003_dungeon_rules_v1:' + encodeURIComponent(聊天id);
@@ -2524,11 +2628,117 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
   // 此时点一下切换按钮会先 refresh 再取反, 结果与界面显示的方向相反, 还会覆盖持久化设置
   refreshDungeonRuleConfig();
   const rolling = ref(false);
+  const drawingThree = ref(false);
   const generating = ref(false);
   const writing = ref(false);
   const generatingEnemies = ref(false);
   const writingEnemies = ref(false);
   const lastError = ref('');
+
+  // ================================================================
+  // 14.0 四途径调度状态（三选一计数、旧本/文本保留模块切换、档案元信息）
+  // ================================================================
+  let savedEnabledBeforePartial: Record<DungeonRuleFieldKey, boolean> | null = null;
+  const routeMeta = ref<RouteArchiveMeta>({
+    副本周期: 1,
+    阶位: '一阶',
+    军衔: '列兵',
+    阶位系数: 1,
+    旧本费用: 500,
+    少校及以上: false,
+    当前UP: 0,
+    副本经历: [],
+  });
+  const t3DrawCount = ref(0);
+  const t3CurrentDrawCostDesc = ref('');
+  const threeChoiceSlots = ref<ThreeChoiceSlot[]>([]);
+
+  function 三选一计数键(聊天id: string, 周期: number): string {
+    return 'wxhl003_t3_draws_v1:' + encodeURIComponent(聊天id) + ':' + encodeURIComponent(String(周期));
+  }
+
+  function 读取三选一计数(周期: number): number {
+    try {
+      const raw = localStorage.getItem(三选一计数键(当前聊天id(), 周期));
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function 保存三选一计数(周期: number, count: number): void {
+    try {
+      localStorage.setItem(三选一计数键(当前聊天id(), 周期), String(Math.max(0, Math.floor(count))));
+    } catch (_) {}
+  }
+
+  /** 下一次抽取三选一的费用（少校及以上本周期首次 0 UP，其余 100 UP） */
+  const t3NextCost = computed(() => (routeMeta.value.少校及以上 && t3DrawCount.value === 0 ? 0 : 100));
+
+  /** 切换模式时自动开关底色模块：途径三/四只保留 4 个模块，切回途径一/二/自选自动恢复 */
+  function syncModeRuleState(mode: DungeonRouteKey): void {
+    refreshDungeonRuleConfig();
+    const isPartial = mode === 'oldDungeon' || mode === 'freeText';
+    if (isPartial) {
+      if (savedEnabledBeforePartial === null) {
+        savedEnabledBeforePartial = { ...dungeonRuleConfig.value.enabled };
+      }
+      const nextEnabled = {} as Record<DungeonRuleFieldKey, boolean>;
+      for (const key of DUNGEON_RULE_KEYS) {
+        nextEnabled[key] = PARTIAL_KEEP_RULE_KEYS.includes(key);
+      }
+      dungeonRuleConfig.value = { ...dungeonRuleConfig.value, enabled: nextEnabled };
+      return;
+    }
+    if (savedEnabledBeforePartial !== null) {
+      dungeonRuleConfig.value = {
+        ...dungeonRuleConfig.value,
+        enabled: { ...savedEnabledBeforePartial },
+      };
+      savedEnabledBeforePartial = null;
+      保存DungeonRuleConfig();
+    }
+  }
+
+  /** 重置模块开关（全开并按当前模式同步）、清空三选一候选与本周期计数 */
+  function resetDungeonConfig(mode: DungeonRouteKey = 'random'): void {
+    refreshDungeonRuleConfig();
+    savedEnabledBeforePartial = null;
+    const allOn = {} as Record<DungeonRuleFieldKey, boolean>;
+    for (const key of DUNGEON_RULE_KEYS) allOn[key] = true;
+    dungeonRuleConfig.value = { ...dungeonRuleConfig.value, enabled: allOn };
+    保存DungeonRuleConfig();
+    if (mode === 'oldDungeon' || mode === 'freeText') {
+      syncModeRuleState(mode);
+    }
+    threeChoiceSlots.value = [];
+    t3CurrentDrawCostDesc.value = '';
+    resetT3DrawCount();
+    lastError.value = '';
+  }
+
+  /** 二次确认后清空全部历史记录（不影响已写入存档的数据） */
+  function clearAllHistory(): boolean {
+    if (rolledDungeons.value.length === 0) return false;
+    if (
+      typeof confirm === 'function' &&
+      !confirm('确定清除全部副本生成历史记录？\n（仅清空本页本地记录，不影响已写入存档的数据）')
+    ) {
+      return false;
+    }
+    rolledDungeons.value = [];
+    selectedId.value = null;
+    lastError.value = '';
+    return true;
+  }
+
+  /** 重置当前周期的三选一抽取计数 */
+  function resetT3DrawCount(): void {
+    const 周期 = routeMeta.value.副本周期 || 1;
+    t3DrawCount.value = 0;
+    保存三选一计数(周期, 0);
+  }
 
   watchEffect(() => saveRolledDungeons(rolledDungeons.value));
 
@@ -2561,13 +2771,41 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     );
   }
 
-  /** 读 stat_data 里的副本周期与玩家简报 */
-  function readPlayerBrief(): { 副本周期: number; player: PlayerBrief; text: string; 队伍最高等级: number } {
+  function 玩家简报(h: any): PlayerBrief {
+    const 阶位序 = 归一位阶(h.阶位);
+    const 等级 = Number(h.等级) || 1;
+    return {
+      姓名: h.姓名 || '未知契约者',
+      等级,
+      阶位: h.阶位 || '一阶',
+      CR: Number(h.CR) || 3,
+      军衔: String(h.军衔 || '列兵'),
+      晋升试炼: 阶位序 !== undefined && 阶位序 <= 3 && 等级 >= 晋升阶位上限[阶位序],
+    };
+  }
+
+  /** 读 stat_data 里的副本周期、玩家简报与途径调度所需档案字段 */
+  function readPlayerBrief(): {
+    副本周期: number;
+    player: PlayerBrief;
+    text: string;
+    副本经历: PastDungeonRecord[];
+    阶位系数: number;
+    旧本费用: number;
+    少校及以上: boolean;
+    当前UP: number;
+    成长来源: any;
+  } {
     const 兜底 = {
       副本周期: 1,
       player: { 姓名: '', 等级: 1, 阶位: '一阶', CR: 3, 军衔: '列兵', 晋升试炼: false },
       text: '',
-      队伍最高等级: 1,
+      副本经历: [] as PastDungeonRecord[],
+      阶位系数: 1,
+      旧本费用: 500,
+      少校及以上: false,
+      当前UP: 0,
+      成长来源: null,
     };
     try {
       let vars: any = {};
@@ -2588,22 +2826,15 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       const c = vars?.stat_data?.契约者;
       if (!c) return 兜底;
       const h = c.头部 ?? {};
-      // 晋升试炼判定: 等级满了当前位阶上限。用 `>=` 而非 `==` —— 多给的经验不至于漏判。
-      // 阶位认不出或为五阶（idx === 4）时一律不触发。
-      const 阶位序 = 归一位阶(h.阶位);
-      const 晋升试炼 = 阶位序 !== undefined && 阶位序 <= 3 && (Number(h.等级) || 1) >= 晋升阶位上限[阶位序];
-      const player: PlayerBrief = {
-        姓名: h.姓名 || '未知契约者',
-        等级: Number(h.等级) || 1,
-        阶位: h.阶位 || '一阶',
-        CR: Number(h.CR) || 3,
-        军衔: String(h.军衔 || '列兵'),
-        晋升试炼,
-      };
+      const player = 玩家简报(h);
+      const 阶位序 = 归一位阶(player.阶位);
       const 副本周期 = Number(c.赛季信息?.当前副本周期) || 1;
-      // 队伍最高等级: 玩家自身与小队成员的最高等级 (成员为空时 Math.max 仍安全)
-      const 成员 = Object.values((c.小队?.成员 ?? {}) as Record<string, any>);
-      const 队伍最高等级 = Math.max(player.等级, ...成员.map(m => Number(m?.头部?.等级) || 0), 0);
+      const 阶位系数 = Math.min(5, Math.max(1, (阶位序 ?? 0) + 1));
+      const 旧本费用 = 500 * 阶位系数;
+      const 军衔索引 = (军衔档位(player.军衔) ?? 1) - 1;
+      const 少校及以上 = 军衔索引 >= 3;
+      const 当前UP = Number(c.经济?.UP) || 0;
+      const 副本经历 = parsePastDungeons(c.副本经历);
       const lines = [
         '【头部】' + JSON.stringify(h),
         '【职业】' + JSON.stringify(c.职业 ?? {}),
@@ -2611,9 +2842,313 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         '【小队】' + JSON.stringify(c.小队 ?? {}),
         '【副本经历】' + JSON.stringify(c.副本经历 ?? {}),
       ];
-      return { 副本周期, player, text: lines.join('\n'), 队伍最高等级 };
+      return {
+        副本周期,
+        player,
+        text: lines.join('\n'),
+        副本经历,
+        阶位系数,
+        旧本费用,
+        少校及以上,
+        当前UP,
+        成长来源: c,
+      };
     } catch (_) {
       return 兜底;
+    }
+  }
+
+  /** 刷新档案中的周期、军衔、阶位系数、UP 与旧本经历，并同步本周期三选一计数 */
+  function refreshRouteMeta(): RouteArchiveMeta {
+    const brief = readPlayerBrief();
+    routeMeta.value = {
+      副本周期: brief.副本周期,
+      阶位: brief.player.阶位,
+      军衔: brief.player.军衔,
+      阶位系数: brief.阶位系数,
+      旧本费用: brief.旧本费用,
+      少校及以上: brief.少校及以上,
+      当前UP: brief.当前UP,
+      副本经历: brief.副本经历,
+    };
+    t3DrawCount.value = 读取三选一计数(brief.副本周期);
+    return routeMeta.value;
+  }
+
+  /** 给途径三/四的保留模块掷骰结果应用可选的契约者人数覆盖（默认 8人，空串表示随机 1d5+3） */
+  function applyOptionalContractorCount(
+    build: BuildRoll,
+    records: RollRecord[],
+    config: DungeonRuleConfig,
+    pick: string,
+  ): { build: BuildRoll; records: RollRecord[] } {
+    if (!pick || !dungeonRuleEnabled(config, '契约者人数')) return { build, records };
+    const idx = (CONTRACTOR_COUNTS as readonly string[]).indexOf(pick);
+    if (idx < 0) return { build, records };
+    const nextBuild: BuildRoll = {
+      ...build,
+      契约者人数: pick,
+      契约者人数骰: idx + 1,
+      契约者人数数: idx + 4,
+    };
+    const entry: RollRecord = { 标签: '契约者人数', 表达式: '自选', 骰值: idx + 1, 映射: pick };
+    const rIdx = records.findIndex(r => r.标签 === '契约者人数');
+    const nextRecords =
+      rIdx < 0 ? [...records, entry] : records.map((r, i) => (i === rIdx ? entry : r));
+    return { build: nextBuild, records: nextRecords };
+  }
+
+  /** 途径二·三选一：掷 3 组规则骰并调用 AI 生成 3 张候选世界简报卡 */
+  async function drawThreeOptions(): Promise<boolean> {
+    if (drawingThree.value) return false;
+    const forumStore = getForumStore();
+    const cfg = getActiveCfg(forumStore.settings);
+    if (!cfg.url || !cfg.apiKey) {
+      lastError.value = '请先在终端设置中配置 API';
+      return false;
+    }
+    drawingThree.value = true;
+    lastError.value = '';
+    try {
+      refreshDungeonRuleConfig();
+      const brief = readPlayerBrief();
+      refreshRouteMeta();
+      const beforeCount = t3DrawCount.value;
+      const costDesc =
+        brief.少校及以上 && beforeCount === 0
+          ? '0 UP（少校及以上本周期首次免费）'
+          : '100 UP（留给正文扣除）';
+      const rolledSlots = [1, 2, 3].map(编号 => {
+        const r = rollBuildWithRules(brief.副本周期, brief.player.阶位, dungeonRuleConfig.value);
+        return { 编号, build: r.build, buildRecords: r.records };
+      });
+      const prompt = buildThreeChoicePrompt(
+        brief.副本周期,
+        brief.player.阶位,
+        rolledSlots.map(s => ({ 编号: s.编号, build: s.build })),
+        brief.副本经历.map(x => x.名称),
+      );
+      const raw = await aiGenerate(cfg, prompt, {
+        name: 'dungeon_three_choice',
+        value: JSON.parse(JSON.stringify(z.toJSONSchema(ThreeChoiceResultSchema, { io: 'input' }))),
+      });
+      const parsed = ThreeChoiceResultSchema.parse(extractJSON(raw));
+      threeChoiceSlots.value = rolledSlots.map((slot, i) => {
+        const cand = parsed.候选.find((c: { 编号: number }) => c.编号 === slot.编号) ?? parsed.候选[i];
+        return {
+          编号: slot.编号,
+          build: slot.build,
+          buildRecords: slot.buildRecords,
+          世界观名: cand.世界观名.trim(),
+          副本来源: cand.副本来源.trim(),
+          背景梗概: cand.背景梗概.trim(),
+          切入时段: cand.切入时段.trim(),
+        };
+      });
+      t3DrawCount.value = beforeCount + 1;
+      保存三选一计数(brief.副本周期, t3DrawCount.value);
+      t3CurrentDrawCostDesc.value = costDesc;
+      return true;
+    } catch (e: any) {
+      lastError.value = e?.message || '三选一抽取失败';
+      return false;
+    } finally {
+      drawingThree.value = false;
+    }
+  }
+
+  let lastRolledId = 0;
+  function allocRolledId(): number {
+    const maxId = rolledDungeons.value.reduce((m, d) => Math.max(m, d.id), lastRolledId);
+    lastRolledId = maxId + 1;
+    return lastRolledId;
+  }
+
+  /** 途径二·三选一：锚定选中的候选世界并掷奖励骰 */
+  function selectThreeOption(
+    index: number,
+    customWorldOverride?: string,
+    同人: { 开关: boolean; 性别: '男' | '女' | '不限' } = { 开关: false, 性别: '不限' },
+    事件 = true,
+  ): boolean {
+    const slot = threeChoiceSlots.value[index];
+    if (!slot) {
+      lastError.value = '候选世界不存在，请先抽取三选一';
+      return false;
+    }
+    rolling.value = true;
+    lastError.value = '';
+    selectedId.value = null;
+    try {
+      const { player } = readPlayerBrief();
+      const { rewards, records: rewardRecords } = rollRewards();
+      const 世界观名 = (customWorldOverride ?? slot.世界观名).trim() || slot.世界观名;
+      const 费用说明 =
+        t3CurrentDrawCostDesc.value ||
+        (routeMeta.value.少校及以上 && t3DrawCount.value <= 1
+          ? '0 UP（少校及以上本周期首次免费）'
+          : '100 UP（留给正文扣除）');
+      const entry: RolledDungeon = {
+        id: allocRolledId(),
+        createdAt: nowStamp(),
+        buildRecords: slot.buildRecords,
+        rewardRecords,
+        build: slot.build,
+        rewards,
+        customWorld: 世界观名,
+        同人开关: 同人.开关,
+        同人性别: 同人.性别,
+        事件开关: 事件,
+        晋升试炼: player.晋升试炼,
+        阵营偏向: 阵营偏向.value,
+        途径信息: {
+          途径键: 'threeChoice',
+          途径名: '途径二·三选一',
+          费用说明,
+          三选一简报: {
+            切入时段: slot.切入时段,
+            背景梗概: slot.背景梗概,
+            副本来源: slot.副本来源,
+          },
+        },
+      };
+      rolledDungeons.value.unshift(entry);
+      return true;
+    } catch (e: any) {
+      lastError.value = e?.message || '锚定候选世界失败';
+      return false;
+    } finally {
+      rolling.value = false;
+    }
+  }
+
+  /** 途径三·旧本：锁定旧本名、回归切入方向、保留模块骰值与可选同场对象 */
+  function lockOldDungeon(
+    oldName: string,
+    direction = '',
+    contractorCountPick = '8人',
+    同人: { 开关: boolean; 性别: '男' | '女' | '不限' } = { 开关: false, 性别: '不限' },
+    事件 = true,
+    同场目标?: { 名称?: string; 关系?: string } | null,
+  ): boolean {
+    const name = oldName.trim();
+    if (!name) {
+      lastError.value = '请先选择或输入要回归的旧本名称';
+      return false;
+    }
+    const target = normalizeSameSessionTarget(同场目标);
+    rolling.value = true;
+    lastError.value = '';
+    selectedId.value = null;
+    try {
+      syncModeRuleState('oldDungeon');
+      const brief = readPlayerBrief();
+      refreshRouteMeta();
+      const matched = brief.副本经历.find(x => x.名称 === name);
+      const rolled = rollBuildWithRules(brief.副本周期, brief.player.阶位, dungeonRuleConfig.value);
+      const { build, records: buildRecords } = applyOptionalContractorCount(
+        rolled.build,
+        rolled.records,
+        dungeonRuleConfig.value,
+        contractorCountPick,
+      );
+      const { rewards, records: rewardRecords } = rollRewards();
+      const entry: RolledDungeon = {
+        id: allocRolledId(),
+        createdAt: nowStamp(),
+        buildRecords,
+        rewardRecords,
+        build,
+        rewards,
+        customWorld: name,
+        同人开关: 同人.开关,
+        同人性别: 同人.性别,
+        事件开关: 事件,
+        晋升试炼: brief.player.晋升试炼,
+        阵营偏向: 阵营偏向.value,
+        同场目标: target,
+        contractorCountPick,
+        途径信息: {
+          途径键: 'oldDungeon',
+          途径名: '途径三·旧本',
+          费用说明: `${brief.旧本费用} UP（500 × ${brief.阶位系数}阶系数，留给正文扣除）`,
+          旧本信息: {
+            原副本名: name,
+            原评价: matched?.评价等级 || '',
+            原简要说明: matched?.简要说明 || '',
+            切入说明: direction.trim(),
+          },
+          ...(target ? { 同场目标: target } : {}),
+        },
+      };
+      rolledDungeons.value.unshift(entry);
+      return true;
+    } catch (e: any) {
+      lastError.value = e?.message || '锁定旧本失败';
+      return false;
+    } finally {
+      rolling.value = false;
+    }
+  }
+
+  /** 途径四·自由文本：锁定输入文本、保留模块骰值与可选同场对象，生成奖励骰并准备进入生成流程 */
+  function doFreeTextRoll(
+    freeText: string,
+    contractorCountPick = '8人',
+    同人: { 开关: boolean; 性别: '男' | '女' | '不限' } = { 开关: false, 性别: '不限' },
+    事件 = true,
+    同场目标?: { 名称?: string; 关系?: string } | null,
+  ): boolean {
+    const text = freeText.trim();
+    if (!text) {
+      lastError.value = '请先输入自定义副本设定文本';
+      return false;
+    }
+    const target = normalizeSameSessionTarget(同场目标);
+    rolling.value = true;
+    lastError.value = '';
+    selectedId.value = null;
+    try {
+      syncModeRuleState('freeText');
+      const brief = readPlayerBrief();
+      const rolled = rollBuildWithRules(brief.副本周期, brief.player.阶位, dungeonRuleConfig.value);
+      const { build, records: buildRecords } = applyOptionalContractorCount(
+        rolled.build,
+        rolled.records,
+        dungeonRuleConfig.value,
+        contractorCountPick,
+      );
+      const { rewards, records: rewardRecords } = rollRewards();
+      const entry: RolledDungeon = {
+        id: allocRolledId(),
+        createdAt: nowStamp(),
+        buildRecords,
+        rewardRecords,
+        build,
+        rewards,
+        同人开关: 同人.开关,
+        同人性别: 同人.性别,
+        事件开关: 事件,
+        晋升试炼: brief.player.晋升试炼,
+        阵营偏向: 阵营偏向.value,
+        同场目标: target,
+        contractorCountPick,
+        途径信息: {
+          途径键: 'freeText',
+          途径名: '途径四·自由文本',
+          费用说明: '0 UP（自由文本模式）',
+          纯文本模式: true,
+          自由文本: text,
+          ...(target ? { 同场目标: target } : {}),
+        },
+      };
+      rolledDungeons.value.unshift(entry);
+      return true;
+    } catch (e: any) {
+      lastError.value = e?.message || '锁定自由文本失败';
+      return false;
+    } finally {
+      rolling.value = false;
     }
   }
 
@@ -2637,9 +3172,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       refreshDungeonRuleConfig();
       const { build, records: buildRecords } = rollBuildWithRules(副本周期, player.阶位, dungeonRuleConfig.value);
       const { rewards, records: rewardRecords } = rollRewards();
-      const maxId = rolledDungeons.value.reduce((m, d) => Math.max(m, d.id), 0);
       const entry: RolledDungeon = {
-        id: maxId + 1,
+        id: allocRolledId(),
         createdAt: nowStamp(),
         buildRecords,
         rewardRecords,
@@ -2650,6 +3184,11 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         事件开关: 事件, // 默认开（用户 2026-09-25 拍板）
         晋升试炼: player.晋升试炼, // 掷骰时的快照, 见 RolledDungeon.晋升试炼
         阵营偏向: 阵营偏向.value,
+        途径信息: {
+          途径键: 'random',
+          途径名: '途径一·随机',
+          费用说明: '0 UP（默认随机直入）',
+        },
       };
       rolledDungeons.value.unshift(entry);
     } catch (e: any) {
@@ -2675,7 +3214,9 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     mateNames: string,
     同人: { 开关: boolean; 性别: '男' | '女' | '不限' } = { 开关: false, 性别: '不限' },
     事件 = true,
+    同场目标?: { 名称?: string; 关系?: string } | null,
   ) {
+    const target = normalizeSameSessionTarget(同场目标);
     rolling.value = true;
     lastError.value = '';
     selectedId.value = null;
@@ -2687,10 +3228,18 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         dungeonRuleConfig.value.mode === 'tagged'
           ? applyTaggedOverrides(rolled.build, rolled.records, overrides as TaggedOverrides)
           : applyBuildOverrides(rolled.build, rolled.records, overrides);
+      const overflow = checkDesignatedOverflow({
+        build,
+        规则配置: dungeonRuleConfig.value,
+        队友人物: mateNames,
+      });
+      if (overflow) {
+        lastError.value = overflow;
+        return;
+      }
       const { rewards, records: rewardRecords } = rollRewards();
-      const maxId = rolledDungeons.value.reduce((m, d) => Math.max(m, d.id), 0);
       const entry: RolledDungeon = {
-        id: maxId + 1,
+        id: allocRolledId(),
         createdAt: nowStamp(),
         buildRecords,
         rewardRecords,
@@ -2704,6 +3253,14 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         事件开关: 事件,
         晋升试炼: player.晋升试炼, // 掷骰时的快照, 见 RolledDungeon.晋升试炼
         阵营偏向: 阵营偏向.value,
+        同场目标: target,
+        customOverrides: { ...overrides },
+        途径信息: {
+          途径键: 'custom',
+          途径名: '自选生成',
+          费用说明: '0 UP（自选生成）',
+          ...(target ? { 同场目标: target } : {}),
+        },
       };
       rolledDungeons.value.unshift(entry);
     } catch (e: any) {
@@ -2732,59 +3289,122 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     generating.value = true;
     lastError.value = '';
     try {
-      const { player, text: playerText, 队伍最高等级 } = readPlayerBrief();
+      const { player, text: playerText, 成长来源 } = readPlayerBrief();
+      const { 锁 } = 入场锁档(成长来源, player, '');
       const wb = await forumStore.getWorldbookContent();
+      const 同场目标 = entry.同场目标 ?? entry.途径信息?.同场目标;
+      const 规则配置快照 = dungeonRuleConfigFromRecord(entry);
+      // 角色卡世界书条目缓存：动态事件与同场人物检索共用一次读取
+      let 条目表缓存: Awaited<ReturnType<typeof forumStore.getCardWorldbookEntries>> | null = null;
+      const 读取条目表 = async () => {
+        if (条目表缓存 !== null) return 条目表缓存;
+        try {
+          条目表缓存 = await forumStore.getCardWorldbookEntries();
+        } catch (_) {
+          条目表缓存 = [];
+        }
+        return 条目表缓存;
+      };
+      // 同场指定互动对象：生成前精确检索榜单与世界书，缺人直接拦截不让 AI 捏造人设
+      let 同场解析: TargetLookupResult | null = null;
+      if (同场目标?.名称) {
+        const 条目表 = await 读取条目表();
+        同场解析 = resolveSameSessionTargets(同场目标, 条目表);
+        if (同场解析.缺失.length > 0) {
+          lastError.value =
+            '未在榜单或世界书中找到指定同场人物：' +
+            同场解析.缺失.join('、') +
+            '（请核对准确姓名或称号，已拦截生成以避免 AI 捏造人设）';
+          return;
+        }
+      }
+      // 指定队友与同场契约者合集超额预检：去重后若超过非玩家名额上限直接拦截，不静默删人
+      const 预检超额 = checkDesignatedOverflow({
+        build: entry.build,
+        规则配置: 规则配置快照,
+        队友人物: entry.mateNames,
+        同场契约者: 同场解析?.已解析.filter(p => p.身份 === 'contractor').map(p => p.规范名),
+      });
+      if (预检超额) {
+        lastError.value = 预检超额;
+        return;
+      }
       // 动态事件: **先判开关** —— 关掉时连控制器都不渲染（spec §三 最后一条）。
       // 任何失败都只降级不阻断: `buildEventSection` 内部已吞掉所有异常并给出跳过原因。
       let 动态事件段 = '';
       let 触发的动态事件: string[] = [];
+      const 提示列表: string[] = [];
       if (entry.事件开关 ?? true) {
         if (typeof EjsTemplate === 'undefined') {
           // 插件没装 —— 与「渲染失败」同一条降级路径: **只提示, 不阻断**（Review Focus 第 1 条）。
           // 不能指望 buildEventSection 兜住这个: 它在 store 侧才被解引用, 直接写会在闭包里抛 ReferenceError。
-          lastError.value = '本次未注入动态事件：未安装「提示词模板语法」插件';
+          提示列表.push('本次未注入动态事件：未安装「提示词模板语法」插件');
         } else {
-          const 条目表 = await forumStore.getCardWorldbookEntries();
+          const 条目表 = await 读取条目表();
           const 事件 = await buildEventSection({
             条目表,
-            evalTemplate: (code, ctx) => EjsTemplate.evalTemplate(code, ctx),
+            // 插件示例用驼峰，当前接口声明为全小写。优先保留原调用。
+            evalTemplate: (code, ctx) =>
+              'evalTemplate' in EjsTemplate && typeof EjsTemplate.evalTemplate === 'function'
+                ? EjsTemplate.evalTemplate(code, ctx)
+                : EjsTemplate.evaltemplate(code, ctx),
             prepareContext: () => EjsTemplate.prepareContext(),
           });
           动态事件段 = 事件.段落;
           触发的动态事件 = 事件.触发;
-          if (事件.跳过原因) lastError.value = '本次未注入动态事件：' + 事件.跳过原因;
-          else if (事件.缺失.length) lastError.value = '控制器引用了找不到的条目：' + 事件.缺失.join('、');
+          if (事件.跳过原因) 提示列表.push('本次未注入动态事件：' + 事件.跳过原因);
+          else if (事件.缺失.length) 提示列表.push('控制器引用了找不到的条目：' + 事件.缺失.join('、'));
           else if (事件.非副本.length)
-            lastError.value = '回廊事件（非正式副本）未注入副本生成：' + 事件.非副本.join('、');
+            提示列表.push('回廊事件（非正式副本）未注入副本生成：' + 事件.非副本.join('、'));
         }
       }
-      const 匹配池 = buildMatchPool(player.CR, player.阶位);
+      const 匹配池 = buildMatchPool(锁.CR, player.阶位);
       // 生机评估: 按 CR 档取出的凶险判定, 只给 AI 定调（数值那一半在敌人生成时由基准等级偏移落地）
-      const prompt = buildDungeonPrompt(
-        entry.build,
-        [...entry.buildRecords, ...entry.rewardRecords],
-        playerText,
-        wb,
-        匹配池,
-        player.阶位,
-        队伍最高等级,
-        生机评估(player.CR),
-        entry.customWorld,
-        { 来源世界观: entry.mateWorld, 人物: entry.mateNames },
-        {
-          同人契约者: { 开关: entry.同人开关 ?? false, 性别: entry.同人性别 ?? '不限' },
-          动态事件段,
-          晋升试炼: player.晋升试炼,
-          // 偏向是「这一次生成」的指引（用户口径: 像标签一样一次性）, 读面板当前值而不是掷骰快照 ——
-          // 玩家掷完骰再选偏向, 生成必须看到新值（此前的条目快照口径吃掉了这个动作）。
-          阵营偏向: 阵营偏向.value,
-          // 军衔是变量事实（非玩家选择）: 生成时现读, 不快照
-          军衔: player.军衔,
-          // 规则版本取**条目掷骰时**的快照（build.规则版本/模块开关）, 不看界面当前设置 ——
-          // 与同人/事件开关同款: 条目一旦掷出, 生成必须按它自己的规则版本走。
-          规则配置: dungeonRuleConfigFromRecord(entry),
-        },
-      );
+      const 通用附加 = {
+        同人契约者: { 开关: entry.同人开关 ?? false, 性别: entry.同人性别 ?? '不限' },
+        动态事件段,
+        晋升试炼: player.晋升试炼,
+        职业名: String(成长来源?.职业?.名称 ?? ''),
+        // 偏向是「这一次生成」的指引（用户口径: 像标签一样一次性）, 读面板当前值而不是掷骰快照 ——
+        // 玩家掷完骰再选偏向, 生成必须看到新值（此前的条目快照口径吃掉了这个动作）。
+        阵营偏向: 阵营偏向.value,
+        // 军衔是变量事实（非玩家选择）: 生成时现读, 不快照
+        军衔: player.军衔,
+        // 规则版本取**条目掷骰时**的快照（build.规则版本/模块开关）, 不看界面当前设置 ——
+        // 与同人/事件开关同款: 条目一旦掷出, 生成必须按它自己的规则版本走。
+        规则配置: 规则配置快照,
+        同场对象段: 同场解析?.段落 || undefined,
+      };
+      const prompt =
+        entry.途径信息?.纯文本模式 && entry.途径信息.自由文本
+          ? buildFreeTextPrompt(
+              entry.途径信息.自由文本,
+              entry.build,
+              [...entry.buildRecords, ...entry.rewardRecords],
+              playerText,
+              wb,
+              匹配池,
+              player.阶位,
+              player.等级,
+              生机评估(锁.CR),
+              通用附加,
+            )
+          : buildDungeonPrompt(
+              entry.build,
+              [...entry.buildRecords, ...entry.rewardRecords],
+              playerText,
+              wb,
+              匹配池,
+              player.阶位,
+              player.等级,
+              生机评估(锁.CR),
+              entry.customWorld,
+              { 来源世界观: entry.mateWorld, 人物: entry.mateNames },
+              {
+                ...通用附加,
+                途径信息: entry.途径信息,
+              },
+            );
       const raw = await aiGenerate(cfg, prompt, {
         name: 'dungeon_generation',
         value: JSON.parse(JSON.stringify(z.toJSONSchema(DungeonGenResultSchema, { io: 'input' }))),
@@ -2798,20 +3418,42 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       }));
       // 奖励名预检: 残缺/投影/带不出副本的物品在生成阶段就拒绝（v9 R2）
       validateDungeonRewards(parsed as any);
+      // 统一名单与名额校验：拦截缺员/漏指定人物/重名/混入玩家/缺阵营等错误，严禁静默删人或放行残缺名单
+      const rosterCheck = validateDungeonRoster(parsed, {
+        build: entry.build,
+        playerName: player.姓名,
+        规则配置: 规则配置快照,
+        队友人物: entry.mateNames,
+        同场解析,
+        自由文本: entry.途径信息?.自由文本,
+        有动态事件: Boolean(动态事件段),
+      });
+      if (!rosterCheck.ok) {
+        throw new Error('副本名单校验未通过：' + rosterCheck.errors.join('；'));
+      }
       // 软校验: 事件点名的人必须在名单里。**只报警、不阻断**（照本项目「宁可难看也不圆上」的口径）。
       // **先排除契约者本人** —— 他既不在「其他契约者」也不在「固有角色」里, 而事件正文常用
       // 「{{user}}」指代他, AI 偶尔会把他列进「事件点名角色」。那是**误报**:
       // prompt 已明令不要列（Task 5 ⑥b）, 这里再兜一道 —— 误报比不报更糟, 它会让玩家学会无视警告。
       const 缺席 = 点名缺席者(parsed).filter(名 => 名 !== player.姓名);
-      if (缺席.length) lastError.value = '事件点名的人物未出现在名单里：' + 缺席.join('、');
+      if (缺席.length) 提示列表.push('事件点名的人物未出现在名单里：' + 缺席.join('、'));
+      if (rosterCheck.warnings.length) 提示列表.push(...rosterCheck.warnings);
+      if (提示列表.length) lastError.value = 提示列表.join('；');
+      const 途径含目标 = entry.途径信息
+        ? { ...entry.途径信息, ...(同场目标 ? { 同场目标 } : {}) }
+        : 同场目标
+          ? ({ 途径键: 'random', 途径名: '途径一·随机', 费用说明: '0 UP（默认随机直入）', 同场目标 } as RouteMetaInfo)
+          : undefined;
       const idx = rolledDungeons.value.findIndex(d => d.id === entry.id);
       if (idx < 0) return;
       rolledDungeons.value[idx] = {
         ...rolledDungeons.value[idx],
         result: parsed,
         panelText: assemblePanelText(parsed, entry.build, entry.rewards, player),
-        enterPrompt: buildEnterPrompt(parsed, entry.build),
+        enterPrompt: buildEnterPrompt(parsed, entry.build, entry.兑换数量 ?? 0, 途径含目标),
         触发的动态事件,
+        同场解析快照: 同场解析 ?? undefined,
+        rosterWarnings: rosterCheck.warnings.length ? rosterCheck.warnings : undefined,
       };
     } catch (e: any) {
       lastError.value = e.message || '生成失败';
@@ -2843,20 +3485,18 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     generatingEnemies.value = true;
     lastError.value = '';
     try {
-      const { player, text: playerText } = readPlayerBrief();
+      const { player, text: playerText, 副本经历, 成长来源 } = readPlayerBrief();
       const wb = await forumStore.getWorldbookContent();
-      // 11.1 敌人锚定 = 保底 max(等级,20×位阶−19) + CR 偏移，逐档封顶。**经 crTable.敌人锚定 算** ——
-      // 与 `mapToVariables` 写进 `当前副本元数据.基准等级`（保底+偏移）是同一组函数、同一组输入,
-      // 所以「存档里写的基准等级」与「敌人实际按哪个锚定生成」不可能漂移。
-      const prompt = buildEnemyPrompt(entry.build, playerText, wb, 敌人锚定(player.等级, player.阶位, player.CR), entry.customWorld);
+      // 13.1-05 成长定级：优先读进本锁定场次，叠加末尾连续 S/A 连胜偏移并逐档封顶
+      const 成长锚定 = 成长定级(成长来源, player, 副本经历);
+      const prompt = buildEnemyPrompt(entry.build, playerText, wb, 成长锚定, entry.customWorld);
       const raw = await aiGenerate(cfg, prompt, {
         name: 'enemy_generation',
         // 请求侧用收紧的 schema: 自定义加成 literal 0、装备必须完整七槽, AI 在生成时就受约束
         value: JSON.parse(JSON.stringify(z.toJSONSchema(EnemyGenRequestSchema, { io: 'input' }))),
       });
-      // 预检: 裸基础属性校验 + 七槽装备归一。校验失败整批拒绝（原结果保留, 让玩家重新生成）,
-      // 绝不把「装备加成混进基础值」之类算错的数写进存档。
-      const parsed = EnemyGenResultSchema.parse(prepareEnemyResponse(extractJSON(raw)));
+      // 预检: 05 成长裸值锁定与校验 + 七槽装备归一。校验失败整批拒绝（原结果保留, 让玩家重新生成）
+      const parsed = EnemyGenResultSchema.parse(prepareEnemyResponse(extractJSON(raw), 成长锚定));
       const idx = rolledDungeons.value.findIndex(d => d.id === entry.id);
       if (idx < 0) return;
       rolledDungeons.value[idx] = {
@@ -2884,6 +3524,41 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
   ) {
     const entry = current.value;
     if (entry) rolledDungeons.value = rolledDungeons.value.filter(d => d.id !== entry.id);
+    const routeKey = entry?.途径信息?.途径键;
+    const target = entry?.同场目标 ?? entry?.途径信息?.同场目标;
+    if (routeKey === 'oldDungeon' && entry?.途径信息?.旧本信息?.原副本名) {
+      lockOldDungeon(
+        entry.途径信息.旧本信息.原副本名,
+        entry.途径信息.旧本信息.切入说明 ?? '',
+        entry.contractorCountPick ?? (entry.build.契约者人数 || '8人'),
+        同人,
+        事件,
+        target,
+      );
+      return;
+    }
+    if (routeKey === 'freeText' && entry?.途径信息?.自由文本) {
+      doFreeTextRoll(
+        entry.途径信息.自由文本,
+        entry.contractorCountPick ?? (entry.build.契约者人数 || '8人'),
+        同人,
+        事件,
+        target,
+      );
+      return;
+    }
+    if (routeKey === 'custom' && entry) {
+      doCustomRoll(
+        entry.customOverrides ?? {},
+        entry.customWorld ?? '',
+        entry.mateWorld ?? '',
+        entry.mateNames ?? '',
+        同人,
+        事件,
+        target,
+      );
+      return;
+    }
     doRoll(同人, 事件);
   }
 
@@ -2904,16 +3579,35 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         const mid = typeof getCurrentMessageId === 'function' ? getCurrentMessageId() : -1;
         if (mid && mid !== -1) message_id = mid;
       } catch (_) {}
-      const { player } = readPlayerBrief();
-      const vars = mapToVariables(entry.result, entry.build, entry.rewards, player);
       const mvu = Mvu.getMvuData({ type: 'message', message_id });
+      const c = mvu.stat_data?.契约者;
+      if (!c?.头部) throw new Error('当前楼层缺少契约者，无法锁定进本属性');
+      const player = 玩家简报(c.头部);
+      // 写入前统一复核：拦截缓存篡改/名单缺员/指定人物缺失/超额冲突
+      const preWrite = validateDungeonRoster(entry.result, {
+        build: entry.build,
+        playerName: player.姓名,
+        规则配置: dungeonRuleConfigFromRecord(entry),
+        队友人物: entry.mateNames,
+        同场解析: entry.同场解析快照 ?? null,
+        自由文本: entry.途径信息?.自由文本,
+        有动态事件: Boolean(entry.触发的动态事件?.length),
+      });
+      const strictPreWrite = Array.isArray(entry.buildRecords) && entry.buildRecords.length > 0;
+      const blockingErrors = strictPreWrite
+        ? preWrite.errors
+        : preWrite.errors.filter(msg => !msg.startsWith('契约者人数锁定为'));
+      if (blockingErrors.length > 0) {
+        throw new Error('写入前名单复核未通过：' + blockingErrors.join('；'));
+      }
+      const vars = mapToVariables(entry.result, entry.build, entry.rewards, player, c);
       for (const [key, value] of Object.entries(vars)) {
         // 数组路径: 每个元素都是字面量 key, 名字含「.」也不会被 lodash 当作层级分隔
         _.set(mvu, ['stat_data', '契约者', key], value);
       }
       // 系统日志（#5）：与本次副本写入同一事务落档，AI 由此知道玩家生成了哪个副本
-      const 副本名 = String((vars['当前副本元数据'] as any)?.副本名称 ?? '未知副本');
-      pushSyslog(mvu, `你生成了新副本「${副本名}」`);
+      const 副本名 = String(c.当前副本元数据?.副本名称 ?? entry.result.副本名称);
+      pushSyslog(mvu, `你更新了副本「${副本名}」的资料`);
       await Mvu.replaceMvuData(mvu, { type: 'message', message_id });
       // 回读校验: MVU 按注册的 zod schema 处理写入, 未声明的键会被静默剥掉 —— 这里主动暴露, 避免"看起来写成功"
       const after = Mvu.getMvuData({ type: 'message', message_id });
@@ -2922,6 +3616,9 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         if (_.get(after, ['stat_data', '契约者', key]) === undefined) {
           throw new Error('写入未生效: 字段名与存档 schema 不匹配 → ' + key);
         }
+      }
+      if (after.stat_data?.契约者?.当前副本任务?.主线任务?.说明 !== (vars.当前副本任务 as any).主线任务.说明) {
+        throw new Error('场次锁档回读校验失败，请核对主线任务说明');
       }
       const idx = rolledDungeons.value.findIndex(d => d.id === id);
       if (idx >= 0) {
@@ -2999,13 +3696,18 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         toastr.info('已取消, 未写入任何副本角色');
         return false;
       }
+      const 世界敌意当前 = _.get(mvu, ['stat_data', '契约者', '特殊资源', '其他', '世界敌意', '当前']);
       for (const { slot } of 实写) {
-        // 写入前复核: 条目可能来自旧版本本地缓存或被手工改过 —— 裸值预算与七槽装备
+        // 写入前复核: 条目可能来自旧版本本地缓存或被手工改过 —— 05 裸值公式与七槽装备
         // 必须在此再验一次, 不能只信生成时的那次预检
         assertRawAttributes(slot.数据);
         const 装备 = normalizeEnemyEquipment(slot.数据.装备, slot.数据.名称);
+        const 实体变量 = 应用世界敌意到敌人变量(
+          mapEnemyToVariables({ ...slot.数据, 装备 } as GeneratedEnemy),
+          世界敌意当前,
+        );
         // 数组路径: 角色名可能含「.」, 不能走字符串路径
-        _.set(mvu, ['stat_data', '契约者', '副本角色', slot.数据.名称], mapEnemyToVariables({ ...slot.数据, 装备 } as GeneratedEnemy));
+        _.set(mvu, ['stat_data', '契约者', '副本角色', slot.数据.名称], 实体变量);
       }
       await Mvu.replaceMvuData(mvu, { type: 'message', message_id });
       // 回读校验: MVU 按注册的 zod schema 处理写入, 未声明的键会被静默剥掉 —— 这里主动暴露, 避免"看起来写成功"
@@ -3040,7 +3742,8 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
         const 槽 = [...rolledDungeons.value[idx].enemies!];
         for (const { i, slot } of 实写) {
           const 实体 = _.get(快照, ['stat_data', '契约者', '副本角色', slot.数据.名称]) ?? {};
-          槽[i] = { ...slot, 面板: assembleEnemyPanelFromEntity(slot.数据.名称, 实体, slot.数据.威胁), 已写入: true };
+          const 面板 = assembleEnemyPanelFromEntity(slot.数据.名称, 实体, slot.数据.威胁, 快照.stat_data?.契约者);
+          槽[i] = { ...slot, 面板, 已写入: true };
         }
         rolledDungeons.value[idx] = { ...rolledDungeons.value[idx], enemies: 槽 };
       }
@@ -3048,7 +3751,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
       // 因为「已代算」判据对 prefault 非 0 的 schema 可能在脚本跑之前就为真。
       if (!可回填) toastr.info('变量已写入存档, 但该条目已被重掷或重新生成, 面板未回填');
       else if (已代算) toastr.success('已写入 ' + 实写.length + ' 个副本角色（面板数值取自前端代算结果）');
-      else toastr.info('已写入 ' + 实写.length + ' 个副本角色；前端脚本尚未代算, 面板为模块自算值');
+      else toastr.info('已写入 ' + 实写.length + ' 个副本角色，超时面板按当前场次独立代算，资料不足时标为待刷新');
       if (跳过.size > 0) toastr.info('已跳过 ' + 跳过.size + ' 个已存在的副本角色');
       return true;
     } catch (e: any) {
@@ -3284,7 +3987,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     }
     lastError.value = '';
     // 现拼而不是用生成时存下的那份: 生成后发生的战前货币兑换要写进填入文本
-    const text = buildEnterPrompt(entry.result, entry.build, entry.兑换数量 ?? 0);
+    const text = buildEnterPrompt(entry.result, entry.build, entry.兑换数量 ?? 0, entry.途径信息);
     // 优先直接操作输入框并派发 input 事件（行为可预测）；失败再退回 STScript /setinput
     try {
       const $ta = $('#send_textarea');
@@ -3314,6 +4017,7 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
   return {
     rolledDungeons,
     rolling,
+    drawingThree,
     generating,
     writing,
     lastError,
@@ -3334,6 +4038,19 @@ export const useDungeonGenStore = defineStore('dungeonGen', () => {
     refreshDungeonRuleConfig,
     toggleDungeonRuleMode,
     toggleDungeonRuleModule,
+    syncModeRuleState,
+    resetDungeonConfig,
+    clearAllHistory,
+    routeMeta,
+    t3DrawCount,
+    t3NextCost,
+    threeChoiceSlots,
+    refreshRouteMeta,
+    drawThreeOptions,
+    selectThreeOption,
+    resetT3DrawCount,
+    lockOldDungeon,
+    doFreeTextRoll,
     阵营偏向,
     setAlignment,
     exchangeDungeonCurrency,
@@ -3415,8 +4132,7 @@ function 摊平奖励(容器: unknown, 出: Record<string, string>) {
  * 字段名必须与 `settlementRules.ts` 的 `SettlementSnapshot` **逐字一致** —— 对不上不会报错,
  * 只会让下游读到 `undefined`。
  */
-function readSettlementSnapshot(): SettlementSnapshot | null {
-  const c = read契约者();
+function readSettlementSnapshot(c: any): SettlementSnapshot | null {
   if (!c) return null;
 
   // ── 任务名 → 奖励原文 ─────────────────────────────────────────────
@@ -3425,8 +4141,11 @@ function readSettlementSnapshot(): SettlementSnapshot | null {
   const 任务奖励: Record<string, string> = {};
   const 主线任务 = c.当前副本任务?.主线任务;
   if (typeof 主线任务?.奖励 === 'string') 任务奖励['主线'] = 主线任务.奖励;
+  const 分类奖励: Record<string, Record<string, string>> = { 主线: { ...任务奖励 } };
   for (const 容器名 of ['支线任务', '隐藏任务', '副本成就']) {
-    摊平奖励(c.当前副本任务?.[容器名], 任务奖励);
+    分类奖励[容器名] = Object.create(null);
+    摊平奖励(c.当前副本任务?.[容器名], 分类奖励[容器名]);
+    Object.assign(任务奖励, 分类奖励[容器名], 分类奖励.主线);
   }
 
   // ── 背包：物品名 → **已有**数量 ───────────────────────────────────
@@ -3480,6 +4199,7 @@ function readSettlementSnapshot(): SettlementSnapshot | null {
 
   return {
     副本名称: 取文本(c.当前副本元数据?.副本名称),
+    场次: 结算场次(c),
     当前EXP: 取数字(c.头部?.EXP_当前),
     当前UP: 取数字(c.经济?.UP),
     当前RP: 取数字(c.头部?.RP_当前),
@@ -3488,14 +4208,12 @@ function readSettlementSnapshot(): SettlementSnapshot | null {
     职业等级: 取数字(c.职业?.职业等级),
     PEXP_升级所需: 取数字(c.职业?.PEXP_升级所需),
     当前CR: 取数字(c.头部?.CR),
-    // `当前时间` 分组里是**两个不同的字段**: `现实日期` 是日期（`2025年5月10日`）, `现实时间` 是时刻
-    // （`凌晨00:01`）。第十一步的「加天数」只认日期, 拿时刻去顶会恒返回空串 —— 两个都照原文读出来,
-    // 各归各的用途（日期参与算术, 时刻只做面板后缀）。
     当前现实日期: 取文本(c.当前时间?.现实日期),
     当前现实时间: 取文本(c.当前时间?.现实时间),
     // 赛季资格分（写入的是「它 + 本次」）—— `buildSettlementWrites` 入口会挡住它的缺失
     旧资格分: 取数字(c.资格分),
     任务奖励,
+    分类奖励,
     已有背包,
     已有背包物品,
     成就清单,
@@ -3523,7 +4241,7 @@ export interface 完成条目 {
  * 支线与隐藏任务看 `已完成`、成就看 `已达成`, 主线看 `已完成`。**不再由 AI 判**,
  * 于是「AI 漏报一条已完成的支线」这类问题从根上没有了。
  *
- * 主线在主线未完成时**整条不进来**（那种情况下评价是 F, 结算根本不会走到这里）——
+ * 未达标的日常收束不计主线奖励，
  * 判断放在这里而不是让每个调用方各判一次。
  */
 function 组装完成清单(快照: SettlementSnapshot, 主线名称: string): 完成条目[] {
@@ -3571,8 +4289,7 @@ export function 解析副本天数(客观时间: unknown): number {
  * 把「阶段一走完的确定性结果 + 阶段二的物品」组装成 `SettlementGenResult` 形状的容器 ——
  * 面板 / 写入清单 / 结算空间提示词这三个纯函数读的就是它。
  *
- * **只有 `掉落物品` 是 AI 给的**; 其余全部来自变量与脚本: 评价与依据是 `判定评价等级` /
- * `评价依据文本` 的产物, 完成名单是 `组装完成清单` 从变量的 `状态` 摘的, 击杀 / 濒死 /
+ * **只有 `掉落物品` 是 AI 给的**; 其余全部来自变量与脚本: 评价与依据是 `评定通关` 的产物, 完成名单是 `组装完成清单` 从变量的 `状态` 摘的, 击杀 / 濒死 /
  * 天赋试炼 / 职业专属支线一律 0（用户定稿「全部无视」）, 称号与史诗记录不参与
  *（它们改由正文 AI 按 `结算空间提示词` 补写）。
  *
@@ -3615,6 +4332,17 @@ function 由预览组装判定(预览: SettlementPreview): SettlementGenResult {
   return 组装判定(预览.计算结果.评价等级, 预览.评价依据, 预览.完成清单, 预览.副本天数, 预览.掉落物品);
 }
 
+/** 补齐结算快照未含的来源信息和主线原文，提交前对目标楼层复核。 */
+function 结算来源(c: any) {
+  return _.cloneDeep({
+    聊天: 当前聊天id(),
+    楼层: typeof getLastMessageId === 'function' ? getLastMessageId() : undefined,
+    世界: c.当前世界, 姓名: c.头部?.姓名, 等级: c.头部?.等级, 阶位: c.头部?.阶位,
+    赛季: c.赛季信息?.当前赛季, 周期: c.赛季信息?.当前副本周期, 客观时间: c.当前时间?.客观时间,
+    元数据: c.当前副本元数据, 任务: c.当前副本任务,
+  });
+}
+
 /**
  * 一次结算的完整产物（只在内存里, 不落盘）。
  *
@@ -3625,11 +4353,12 @@ function 由预览组装判定(预览: SettlementPreview): SettlementGenResult {
  * 于是「阶段一已算完、阶段二待生成」是**类型里就写着的状态**, 而不是靠视图的某个 if 记着。
  */
 export interface SettlementPreview {
+  来源: ReturnType<typeof 结算来源>;
   快照: SettlementSnapshot;
   计算结果: SettlementComputed;
   /** 阶段一的公示: 本次完成的主线/支线/隐藏/成就清单（含奖励原文）—— 视图照它展示, 供玩家核对评价 */
   完成清单: 完成条目[];
-  /** 评价依据（`评价依据文本` 的产物）—— 与 `计算结果.评价等级` 同一口径, 说明这个等级是怎么来的 */
+  /** 评价依据（`评定通关` 的产物）—— 与 `计算结果.评价等级` 同一口径, 说明这个等级是怎么来的 */
   评价依据: string;
   /**
    * 阶段一解析出的副本内天数（`当前时间.客观时间`）。
@@ -3729,43 +4458,31 @@ export const useSettlementStore = defineStore('settlement', () => {
    * 返回是否成功（失败时看 `lastError`）。
    */
   function computeSettlementStage1(): boolean {
+    if (writing.value || generatingItems.value) return false;
     lastError.value = '';
     try {
-      const 快照 = readSettlementSnapshot();
-      if (!快照) {
+      const c = read契约者();
+      if (!c) {
         lastError.value = '读取不到契约者数据';
         return false;
       }
-      // 副本资料被清空后 副本名称 是 '未生成'（见 buildSettlementWrites 的清除清单）——
-      // 它正是「这一轮副本已经结算过了」的标志, 第二次点结算会停在这里
-      if (快照.副本名称 === '' || 快照.副本名称 === '未生成') {
+      if (!c.当前副本元数据?.副本名称 || c.当前副本元数据.副本名称 === '未生成') {
         lastError.value = '当前没有进行中的副本';
         return false;
       }
 
-      // 原文另读一份: 快照是给纯函数用的只读视图, 而 阶位 / 当前副本周期 / 客观时间 / 主线名称
-      // 这些组装 SettlementInputs 与评价才要的字段不在快照里（它们不参与面板与写入清单）。
-      const c = read契约者() ?? {};
+      const 快照 = readSettlementSnapshot(c);
+      if (!快照?.场次) throw new Error('无法读取结算场次');
+      const { 锁, 跨季 } = 快照.场次;
 
       // ── 第 1~2 步: 完成清单 → 评价等级（**纯脚本读变量**）─────────────────────
-      // 评价不再由 AI 判, 改为按「已达成成就的星数之和」定级（`判定评价等级`）,
-      // 完成与否一律看变量的 `状态` 字段（`组装完成清单`）。
-      const 完成清单 = 组装完成清单(快照, 取文本(c.当前副本任务?.主线任务?.名称));
-      const 主线完成 = 快照.主线状态 === '已完成';
-      const 完成支线数 = 完成清单.filter(x => x.类别 === '支线').length;
-      // 星数走 `成就星数` 的既有口径（只数 `难度` 开头连续的 ★, 描述里的 ★ 不虚增）
-      const 星数 = 成就星数(快照, 完成清单.filter(x => x.类别 === '成就').map(x => x.名称));
-      const 星和 = 星数.reduce((和, 星) => 和 + 星, 0);
-      const 评价等级 = 判定评价等级(星和, 完成支线数, 主线完成);
-
-      // F 守卫: 主线没完成 = 抹杀, **不写任何变量、不产出画面, 也不花一次 API 调用**
-      //（评价由脚本算, 所以这道守卫天然落在「任何 AI 请求之前」）。
-      // 后面 computeSettlement 对 'F' 仍会抛错, 那道是**纯函数自己的**兜底, 与本守卫各管一段。
+      const 主线 = c.当前副本任务?.主线任务;
+      const 完成清单 = 组装完成清单(快照, 取文本(主线?.名称));
+      const { 评价等级, 评价依据, 完成支线数, 星数 } = 评定通关(快照, 取文本(主线?.说明));
       if (评价等级 === 'F') {
         lastError.value = '主线失败 = 抹杀，不进入结算流程';
         return false;
       }
-      const 评价依据 = 评价依据文本(星和, 完成支线数, 主线完成);
       // 天数从变量解析（解析不出填 0, 不编造）, 不再让 AI 从聊天记录里猜
       const 副本天数 = 解析副本天数(c.当前时间?.客观时间);
 
@@ -3796,7 +4513,10 @@ export const useSettlementStore = defineStore('settlement', () => {
           天赋试炼次数: 0,
           职业专属支线条数: 0,
           CR: 快照.当前CR,
-          阶位: 取文本(c.头部?.阶位),
+          进本CR: 锁.CR,
+          主线完成: 快照.主线状态 === '已完成',
+          跨季,
+          阶位: '一二三四五'[锁.阶数 - 1] + '阶',
           旧周期: 取数字(c.赛季信息?.当前副本周期),
           旧资格分: 快照.旧资格分,
           现实日期: 快照.当前现实日期,
@@ -3807,6 +4527,7 @@ export const useSettlementStore = defineStore('settlement', () => {
 
       // 阶段一产物: 面板与提示词留 null —— 它们含「掉落清单」一行, 此刻拼出来等于替 AI 编「本次没有掉落」
       settlement.value = {
+        来源: 结算来源(c),
         快照,
         计算结果,
         完成清单,
@@ -3846,7 +4567,7 @@ export const useSettlementStore = defineStore('settlement', () => {
       lastError.value = '请先完成阶段一（第 1~3 步结算）';
       return false;
     }
-    if (generatingItems.value) return false;
+    if (generatingItems.value || writing.value) return false;
     // 与 writeSettlement 同款: 「已写入」意味着变量已经落进存档（只是回读没核对上）, 同样不许再动
     if (预览.已写入) {
       lastError.value = '本次结算已提交（回读校验失败），不能再重掷物品，请先读存档确认';
@@ -3940,6 +4661,7 @@ export const useSettlementStore = defineStore('settlement', () => {
 
   /** 把预览的写入清单落进 MVU。照 writeToSave / writeEnemies 的模式: 逐条 _.set → replaceMvuData → 回读校验 */
   async function writeSettlement(): Promise<boolean> {
+    if (writing.value || generatingItems.value) return false;
     const 预览 = settlement.value;
     if (!预览) {
       lastError.value = '请先结算';
@@ -3979,10 +4701,20 @@ export const useSettlementStore = defineStore('settlement', () => {
         if (mid && mid !== -1) message_id = mid;
       } catch (_) {}
 
-      // 清单在写入前一次性生成。`buildSettlementWrites` 会先校验 `快照.已有背包` 是否供上 ——
-      // 缺席时抛错, 绝不退化成「覆盖写」把玩家原有的同名物品冲掉。
-      // **实时背包**一并传入: 预览后若背包被其他流程改过, 冻结快照的数量会把中途变化静默抹掉。
-      const mvu = Mvu.getMvuData({ type: 'message', message_id });
+      if (settlement.value !== 预览 || !预览.来源?.聊天 || 预览.来源.聊天 !== 当前聊天id()) {
+        throw new Error('聊天或预览已切换，请重新结算');
+      }
+      // 先检查实际提交目标，避免在共享引用上留下未提交的奖励或标记。
+      const mvu = _.cloneDeep(Mvu.getMvuData({ type: 'message', message_id }));
+      const live = mvu.stat_data?.契约者;
+      if (!live) throw new Error('当前楼层没有契约者数据');
+      const 当前快照 = readSettlementSnapshot(live);
+      if (!当前快照?.场次 || !_.isEqual(当前快照.场次.锁, 预览.快照.场次?.锁)) {
+        throw new Error('结算场次已改变，请重新预览');
+      }
+      if (!_.isEqual(预览.来源, 结算来源(live)) || !_.isEqual(预览.快照, 当前快照)) {
+        throw new Error('结算快照已变化，请重新预览');
+      }
       const 当前背包 = _.get(mvu, ['stat_data', '契约者', '背包']) as Record<string, any> | undefined;
       const writes = buildSettlementWrites(预览.计算结果, 由预览组装判定(预览), 预览.快照, 当前背包);
       for (const w of writes) {
@@ -4005,6 +4737,10 @@ export const useSettlementStore = defineStore('settlement', () => {
 
       // 回读校验: MVU 按注册的 zod schema 处理写入, 未声明的键会被静默剥掉 —— 这里主动暴露, 避免"看起来写成功"
       const after = Mvu.getMvuData({ type: 'message', message_id });
+      const 回读说明 = after.stat_data?.契约者?.当前副本任务?.主线任务?.说明;
+      if (解析本场(回读说明)?.状态 !== '已结' || 回读说明 !== 当前快照.场次.说明) {
+        throw new Error('已结标记回读失败');
+      }
       for (const w of writes) {
         // 0 数量是 no-op（卡 schema 自己就会把该条目丢掉）, 不写也不校验 —— 否则这里会误报「写入未生效」
         if (是零数量(w.路径, w.值)) continue;
@@ -4013,9 +4749,7 @@ export const useSettlementStore = defineStore('settlement', () => {
         }
       }
 
-      // 结算是一次性的: 副本资料已被清空, 同一份面板再写一次只会把刚清空的资料重新填回去。
-      // 所以**保留预览但标记 写入完成**, 并把写入入口锁死（本函数开头的守卫 + 视图的 :disabled）——
-      // 保留预览是为了让玩家还能拿到「填入输入框」的提示词, 那是写入之后才该做的事。
+      // 保留已结预览，供复制与后续离本叙事使用。
       toastr.success('副本结算已写入');
       // ⚠️ 顺序要紧: `写入完成` 必须落在 `toastr.success` **之后**。
       // 两者在同一个 try 里 —— 若 toastr 抛错（全局缺失/异常）, 控制权会走 catch, 而那时
@@ -4070,6 +4804,10 @@ export const useSettlementStore = defineStore('settlement', () => {
     if (!预览.写入完成) {
       lastError.value = '请先写入存档，再填入输入框';
       toastr.info('请先点「确认结算」');
+      return false;
+    }
+    if (预览.来源.聊天 !== 当前聊天id()) {
+      lastError.value = '聊天已切换，不能填入其他聊天的结算结果';
       return false;
     }
     const text = 预览.结算空间提示词;

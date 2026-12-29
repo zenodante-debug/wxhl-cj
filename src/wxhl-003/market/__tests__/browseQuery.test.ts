@@ -49,10 +49,19 @@ describe('filterListings · 三个既有筛选条件（语义不变）', () => {
     expect(filterListings(ALL, Q({ tier: '2' }))).toEqual([戒]);
   });
 
-  it('按品质筛：蓝色 / 金色 / 紫色', () => {
+  it('按品质筛：含全部 9 档品质与灰色封印解包', () => {
     expect(filterListings(ALL, Q({ quality: '蓝色' }))).toEqual([剑, 药]);
     expect(filterListings(ALL, Q({ quality: '金色' }))).toEqual([甲]);
     expect(filterListings(ALL, Q({ quality: '紫色' }))).toEqual([戒]);
+    const 绿刃 = mk({ item: { 名称: '精铁刀', 品质: '绿色', 类型: '武器' } });
+    const 红封刃 = mk({ item: { 名称: '血印剑', 品质: '红色封印', 类型: '武器' } });
+    const 黑刃 = mk({ item: { 名称: '畸变镰', 品质: '黑色', 类型: '武器' } });
+    const 灰封 = mk({ item: { 名称: '胚胎甲', 品质: '灰色封印(紫色)', 类型: '防具' } });
+    const ext = [...ALL, 绿刃, 红封刃, 黑刃, 灰封];
+    expect(filterListings(ext, Q({ quality: '绿色' }))).toEqual([绿刃]);
+    expect(filterListings(ext, Q({ quality: '红封' }))).toEqual([红封刃]);
+    expect(filterListings(ext, Q({ quality: '黑色' }))).toEqual([黑刃]);
+    expect(filterListings(ext, Q({ quality: '紫色' }))).toEqual([戒, 灰封]);
   });
 
   it('组合筛选是 AND：蓝色武器只留剑', () => {

@@ -1,0 +1,282 @@
+小手机14.0-融合优化版 ｜ 第一期 1B 验收报告
+2026-12-27 21:46:28 +08:00    Node 22.22.2    npm 10.9.7    PowerShell
+
+一、交付结论
+全量通过 220 个测试文件、3148 项测试，0 失败。生产构建和 JS 语法检查均 exit 0。
+生产 JS 2743253 字节，06 版 content 6104754 字节，减少 3361501 字节（55.06%），达到 2.7～3.0 MB 目标。
+脚本包回读校验通过。10 张 WebP 已完整解码并逐张比对入包数据，21 项运行标记全部命中。
+六份基线开工与完工实测 6/6 MATCH。任务单原文 5/6 逐字相符，第 3 项为 65 位无效摘要，历史三份验收报告均与实测一致，详见第五节。
+
+二、规则与优化范围
+• EXP 乘阶数 1/2/3/4/5，UP 乘 K＝阶数²，即 1/4/9/16/25。同步结算面板、生成提示和桌面资源清单。超脱沿用既有结算校验，未定义阶数时拒绝结算。
+• 玩家和敌人试算共用代算逻辑。移动＝(5＋floor(实际 AGI/5)＋机动＋额外移动)×超重系数，机动为 0/5/15/30/50，超脱按 50。每超出 max(上限×10%, 1kg) 扣 15%，超过 150% 锁 1m 和 0 闪避。覆盖 0 上限、临界值及不同阶位。
+• 七槽实重用于当前负重及惩罚，灵魂绑定标记的更高原重只用于势能。按特质名、值和构筑识别破限，单属性仅豁免该项，泛破限豁免四维。
+• 普通与自由文本副本读取当前职业，已有 3 条支线中嵌入 1 条本职任务，提示 50~100 PEXP。晋升时仅用前两条。新手主线 BOSS 防具 ≤ 2 件，防闪按精英封顶。按任务范围仅修改生成提示，未增加自动 PEXP 发奖逻辑，未更改 DungeonGenResultSchema 或 stat_data 结构。
+• 按 05 版 UID 377745 同步五档装备品质、武器、护甲、属性及门槛。绿色适用于装备成品、白装杰作和材料。配方/DC 沿用原四档。火器移出新模板，旧图纸保留原火器数据。防具一阶基础重量沿用现值。中装优先采用明列门槛，轻重调整主门槛后按 60% 向下取整，最低 5。
+• 六处 css-loader 共用生产 sourceMap: false，保留 JS 外部 .map。10 张已压缩图未再改写。Vue、Pinia、klona 并行加载，保留备用镜像和错误提示。
+• 位置缓存随拖动和 storage 同步，宿主仅观察 childList，每次更新清理失联按钮。地图节流 42ms，DPR 上限 1.5，缩放变量改名以免遮蔽全局 Zod。
+• 折叠时两个后台监听跳过铭牌刷新，后台代算照常执行。递归编辑共用根草稿，150ms 防抖，外部重同步取消待发项，卸载和立即下载前同步提交。未引入全局持久化防抖。
+• 副本模板调用兼容插件示例及类型声明的大小写。工坊虚拟配方补齐本地类型默认值，未改写存档结构。crafting/craft.ts、market/ 下 18 个文件及地图市场两个文件均与开工 SHA256 一致。
+• 只读核验任务单点名的旧版资料，未读写并发 07 世界书和 1a-*，未写入基线、任务单或工作区全局配置。未调用 pnpm，构建日志中的 .pnpm 是既有依赖目录名。
+
+三、产物与落盘核验
+dist/wxhl-003/index.js
+  2743253 bytes    SHA256 323194dca43835f9c0ca11365a964351ca1ea5b0d75f31b2b88c49cdbb7f7ab8
+dist/wxhl-003/index.js.map
+  3976841 bytes    SHA256 5e20590275ff928bce5d2e618fd32e686e21a2ef5aa3bcae6c8b2dfbfe23f2c7
+13.1-攻防重构/07-融合优化版/酒馆助手脚本-小手机14.0-融合优化版.json
+  2757677 bytes    SHA256 f717a3c30eec2213331d1700aa1212d88b7310a42a0ad7660fd8e9e7410c6255
+脚本名称  小手机14.0-融合优化版
+新 UUID   a847eef8-21a9-4210-9eee-32beb331bc42
+01/05/06  908dcfa0-cd9f-5381-aa7c-be224cf4606d / 290b045c-b2a0-516c-a349-ee42bf83bb93 / e3f75305-9cef-5f9c-95a2-073b4afadb13
+UUID 不冲突。沿用 06 包字段及按钮、数据与导出配置，更新 name、id、info、content。
+JSON.parse 回读 content === fs.readFileSync('dist/wxhl-003/index.js', 'utf8')  PASS
+UTF-16 码元数 2368938，UTF-8 编码后与原 JS 逐字节相同，content SHA256 与 JS 一致。
+CSS 映射 sourcesContent 在 06 版出现 15 次，本版 0 次。内联 Base64 映射数据 0 段，保留样式运行库的条件拼接代码。
+运行标记（逐项匹配生产 JS，命中即 PASS）
+  PASS  结算 EXP 线性、UP 平方
+  PASS  面板双倍率
+  PASS  位阶机动表
+  PASS  实际敏捷与超重锁定
+  PASS  负重上限的 10% 阶梯
+  PASS  灵魂绑定原重
+  PASS  破限
+  PASS  职业专属支线
+  PASS  职业奖励
+  PASS  新手 BOSS
+  PASS  五档品质
+  PASS  巨剑新表
+  PASS  CDN 并行
+  PASS  Vue 挂载
+  PASS  悬浮球缓存
+  PASS  宿主监听
+  PASS  断链清理
+  PASS  地图帧间隔
+  PASS  地图 DPR
+  PASS  面板折叠跳过刷新
+  PASS  编辑防抖与卸载刷新
+  PASS  __wxhlSchedulePersist 命中 0 次
+
+WebP 原文件校验及生产 JS 的 Base64 解码比对，共 833342 字节
+  MATCH  45054 B  405×540  src\wxhl-003\statusbar\assets\agi.webp
+  MATCH  26222 B  315×540  src\wxhl-003\statusbar\assets\cons.webp
+  MATCH  14954 B  386×540  src\wxhl-003\statusbar\assets\per.webp
+  MATCH  15462 B  380×540  src\wxhl-003\statusbar\assets\str.webp
+  MATCH  126324 B  1024×683  src\wxhl-003\map\assets\clinic.webp
+  MATCH  123552 B  1024×683  src\wxhl-003\map\assets\dispatch.webp
+  MATCH  49432 B  683×1024  src\wxhl-003\map\assets\plaza.webp
+  MATCH  125450 B  1024×683  src\wxhl-003\map\assets\residence.webp
+  MATCH  148288 B  1024×683  src\wxhl-003\map\assets\shops.webp
+  MATCH  158604 B  1280×894  src\wxhl-003\map\assets\terrain.webp
+
+四、本次文件清单
+以下为开工前后文件内容比对，修改 28 个，新增 3 个。原有未提交修改一并保留。
+  修改  webpack.config.ts
+  修改  src/wxhl-003/App.vue
+  修改  src/wxhl-003/cdn-loader.js
+  修改  src/wxhl-003/data.ts
+  修改  src/wxhl-003/dungeonGen.ts
+  修改  src/wxhl-003/EditableObject.vue
+  修改  src/wxhl-003/enemyRules.ts
+  修改  src/wxhl-003/mobile-compat.js
+  修改  src/wxhl-003/settlementGen.ts
+  修改  src/wxhl-003/settlementRules.ts
+  修改  src/wxhl-003/store.ts
+  修改  src/wxhl-003/__tests__/autoCalc.test.ts
+  修改  src/wxhl-003/__tests__/dungeonGen.test.ts
+  修改  src/wxhl-003/__tests__/enemyRules.test.ts
+  修改  src/wxhl-003/__tests__/settlementGen.test.ts
+  修改  src/wxhl-003/__tests__/settlementRules.test.ts
+  修改  src/wxhl-003/__tests__/settlementStore.test.ts
+  修改  src/wxhl-003/statusbar/autoCalc.ts
+  修改  src/wxhl-003/map/runtime.js
+  修改  src/wxhl-003/crafting/blueprintAI.ts
+  修改  src/wxhl-003/crafting/CraftingView.vue
+  修改  src/wxhl-003/crafting/equipTables.ts
+  修改  src/wxhl-003/crafting/recipes.ts
+  修改  src/wxhl-003/crafting/store.ts
+  修改  src/wxhl-003/crafting/__tests__/blueprintAI.test.ts
+  修改  src/wxhl-003/crafting/__tests__/craft.test.ts
+  修改  src/wxhl-003/crafting/__tests__/equipTables.test.ts
+  修改  src/wxhl-003/crafting/__tests__/store.test.ts
+  新增  src/wxhl-003/__tests__/editableObject.test.ts
+  新增  src/wxhl-003/__tests__/mobileCompat.test.ts
+  新增  src/wxhl-003/__tests__/mobility.test.ts
+  构建  dist/wxhl-003/index.js
+  构建  dist/wxhl-003/index.js.map
+  交付  13.1-攻防重构/07-融合优化版/酒馆助手脚本-小手机14.0-融合优化版.json
+  交付  13.1-攻防重构/07-融合优化版/1b-小手机验收报告.txt
+
+五、只读基线 SHA256 实时复核
+前后实测 6/6 MATCH。按任务单有效摘要及第 3 项历史记录核对 6/6 MATCH。
+任务单逐字对照为 5/6 MATCH。第 3 项原值长度为 65，无法作为 64 位 SHA256 通过，未改动任务单或基线。
+1. C:\Users\zero\Downloads\13.1.json
+   任务单  7431bca225adcf2dc99be17f70895da3855dda45c9fc7e50ede188313ff7f927  MATCH
+   开工    7431bca225adcf2dc99be17f70895da3855dda45c9fc7e50ede188313ff7f927
+   完工    7431bca225adcf2dc99be17f70895da3855dda45c9fc7e50ede188313ff7f927  MATCH（开工）
+2. 13.1-攻防重构/13.1-攻防重构版.json
+   任务单  8b0817714c176384ec4bb1989924245e610b16ededb66d994aa52d55c5a20cf7  MATCH
+   开工    8b0817714c176384ec4bb1989924245e610b16ededb66d994aa52d55c5a20cf7
+   完工    8b0817714c176384ec4bb1989924245e610b16ededb66d994aa52d55c5a20cf7  MATCH（开工）
+3. 13.1-攻防重构/酒馆助手脚本-小手机14.0-攻防配套版.json
+   任务单  445b311881f4c7c482255f99d8f592905d3c17f91ede78665859de7ca74216cb7  INVALID LENGTH (65)
+   开工    445b311881f4c7e82255f99d8f592905d3c17f91ede78665859de7ca74216cb7
+   完工    445b311881f4c7e82255f99d8f592905d3c17f91ede78665859de7ca74216cb7  MATCH（开工及历史记录）
+4. 13.1-攻防重构/05-等级成长版/13.1-攻防与等级成长版.json
+   任务单  2d41488be9d3155bd3bc12a66d06eb5323b575a5b9791793f4d3da66e30f95f0  MATCH
+   开工    2d41488be9d3155bd3bc12a66d06eb5323b575a5b9791793f4d3da66e30f95f0
+   完工    2d41488be9d3155bd3bc12a66d06eb5323b575a5b9791793f4d3da66e30f95f0  MATCH（开工）
+5. 13.1-攻防重构/05-等级成长版/酒馆助手脚本-小手机14.0-攻防与等级成长版.json
+   任务单  ad707ef7087518be29930585d2bd5a09c2333563a978f45d63038e33bddf54b0  MATCH
+   开工    ad707ef7087518be29930585d2bd5a09c2333563a978f45d63038e33bddf54b0
+   完工    ad707ef7087518be29930585d2bd5a09c2333563a978f45d63038e33bddf54b0  MATCH（开工）
+6. 13.1-攻防重构/06-联合优化版/酒馆助手脚本-小手机14.0-攻防成长联合优化版.json
+   任务单  8e38bea68bcda393a0a8626d5aaff6ccdef48ebb718d6b779c27d6e0de7fd12e  MATCH
+   开工    8e38bea68bcda393a0a8626d5aaff6ccdef48ebb718d6b779c27d6e0de7fd12e
+   完工    8e38bea68bcda393a0a8626d5aaff6ccdef48ebb718d6b779c27d6e0de7fd12e  MATCH（开工）
+第 3 项历史记录只读摘录
+13.1-攻防重构/02-验收与试算.txt 445b311881f4c7e82255f99d8f592905d3c17f91ede78665859de7ca74216cb7
+13.1-攻防重构/05-等级成长版/05-验收报告.txt 445b311881f4c7e82255f99d8f592905d3c17f91ede78665859de7ca74216cb7
+13.1-攻防重构/06-联合优化版/06-变更清单与验收报告.txt 445b311881f4c7e82255f99d8f592905d3c17f91ede78665859de7ca74216cb7
+
+六、执行记录
+npx vitest run    exit 0
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.0 C:/Users/zero/Downloads/tavern_helper_template-main
+
+
+ Test Files  220 passed (220)
+      Tests  3148 passed (3148)
+   Start at  21:45:16
+   Duration  13.79s (tests 39%, transform 24%, import 22%, setup 13%, worker 1%)
+
+    Isolate  220 workers spawned · ~280ms startup each (spawn + environment, per file)
+             at least ~2.96s faster with isolate: false — reuses workers across files instead of one per file
+
+生产构建使用进程级环境变量 WXHL_PHONE_ONLY=1，仅选取 wxhl-003，跳过会调用其他包管理器的 schema 与全库同步插件，并关闭声明文件写入。其他构建默认行为保留。
+$env:WXHL_PHONE_ONLY='1'
+npm run build    exit 0
+
+> build
+> webpack --mode production
+
+(node:66188) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///C:/Users/zero/Downloads/tavern_helper_template-main/webpack.config.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to C:\Users\zero\Downloads\tavern_helper_template-main\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[wxhl_wrapper] 已注入外壳: CDN加载器 + 手机端补丁
+asset index.js 2.62 MiB [emitted] [javascript module] [minimized] [big] (name: main) 1 related asset
+orphan modules 3.6 MiB [orphan] 163 modules
+runtime modules 1.65 KiB 6 modules
+built modules 3.79 MiB [built]
+  modules by path ./src/wxhl-003/ 3.78 MiB 29 modules
+  modules by path ./node_modules/.pnpm/ 9.02 KiB
+    ./node_modules/.pnpm/css-loader@7.1.5_webpack@5.112.2/node_modules/css-loader/di...(truncated) 64 bytes [built] [code generated]
+    ./node_modules/.pnpm/css-loader@7.1.5_webpack@5.112.2/node_modules/css-loader/di...(truncated) 2.25 KiB [built] [code generated]
+    ./node_modules/.pnpm/vue-style-loader@4.1.3/node_modules/vue-style-loader/lib/ad...(truncated) 6.71 KiB [built] [code generated]
+
+WARNING in asset size limit: The following asset(s) exceed the recommended size limit (244 KiB).
+This can impact web performance.
+Assets: 
+  index.js (2.62 MiB)
+    Largest modules: ./src/wxhl-003/index.ts + 161 modules (3.6 MiB), ./node_modules/.pnpm/css-loader@7.1.5_webpack@5.112.2/node_modules/css-loader/dist/cjs.js??clonedRuleSet-15.use[1]!./node_modules/.pnpm/vue-loader@17.4.2_@vue+comp_1be11ef32e0ad46b80df52b75b5bf833/node_modules/vue-loader/dist/stylePostLoader.js!./node_modules/.pnpm/postcss-loader@8.2.1_postcs_fa80c5a04e183ac5dbef45313a41a62c/node_modules/postcss-loader/dist/cjs.js!./node_modules/.pnpm/sass-loader@17.1.0_sass@1.108.1_webpack@5.112.2/node_modules/sass-loader/dist/cjs/index.js!./node_modules/.pnpm/vue-loader@17.4.2_@vue+comp_1be11ef32e0ad46b80df52b75b5bf833/node_modules/vue-loader/dist/index.js??ruleSet[1].rules[6].use[0]!./src/wxhl-003/App.vue?vue&type=style&index=0&id=3b6db52d&lang=scss&scoped=true (56.6 KiB), ./node_modules/.pnpm/css-loader@7.1.5_webpack@5.112.2/node_modules/css-loader/dist/cjs.js??clonedRuleSet-17.use[1]!./node_modules/.pnpm/postcss-loader@8.2.1_postcs_fa80c5a04e183ac5dbef45313a41a62c/node_modules/postcss-loader/dist/cjs.js!./node_modules/.pnpm/sass-loader@17.1.0_sass@1.108.1_webpack@5.112.2/node_modules/sass-loader/dist/cjs/index.js!./src/wxhl-003/statusbar/theme.scss (38.9 KiB)
+
+WARNING in entrypoint size limit: The following entrypoint(s) combined asset size exceeds the recommended limit (244 KiB). This can impact web performance.
+Entrypoints:
+  main (2.62 MiB)
+      index.js
+
+WARNING in webpack performance recommendations: 
+You can limit the size of your bundles by using import() or require.ensure to lazy load some parts of your application.
+For more info visit https://webpack.js.org/guides/code-splitting/
+
+webpack 5.112.2 compiled with 3 warnings in 8008 ms
+
+node --check dist/wxhl-003/index.js    exit 0（无输出）
+node --check src/wxhl-003/map/runtime.js    exit 0（无输出）
+git diff --check -- src/wxhl-003 webpack.config.ts    exit 0（仅行尾转换提醒）
+附加 TypeScript 语义检查覆盖本次修改和新增的 .ts 文件以及装备表的直接 TS 引用，共 26 个文件，零诊断。范围外 13 个既有文件仍有类型诊断，包括旧改造、订单测试、状态栏等，未将全库类型检查列为通过。Vue 编辑器使用真实 SFC 编译及无 DOM 渲染器测试，CDN 和手机事件用模拟环境验证，未在酒馆实机导入。
+Webpack 3 条警告均为体积和性能建议，另有 Node 模块类型及 Vite 配置提示。以下 Git 原始输出包括开工前已有的修改和权限提示。
+
+七、git status --short -- src/wxhl-003 webpack.config.ts 原始输出
+warning: unable to access 'C:\Users\zero/.config/git/ignore': Permission denied
+warning: unable to access 'C:\Users\zero/.config/git/ignore': Permission denied
+ M src/wxhl-003/App.vue
+ M src/wxhl-003/EditableObject.vue
+ M src/wxhl-003/__tests__/autoCalc.test.ts
+ M src/wxhl-003/__tests__/crTable.test.ts
+ M src/wxhl-003/__tests__/dice.test.ts
+ M src/wxhl-003/__tests__/dungeonGen.test.ts
+ M src/wxhl-003/__tests__/enemyGuards.test.ts
+ M src/wxhl-003/__tests__/enemyRules.test.ts
+ M src/wxhl-003/__tests__/enterPrompt.test.ts
+ M src/wxhl-003/__tests__/forumPrompts.test.ts
+ M src/wxhl-003/__tests__/imprint.test.ts
+ M src/wxhl-003/__tests__/settlementGen.test.ts
+ M src/wxhl-003/__tests__/settlementRating.test.ts
+ M src/wxhl-003/__tests__/settlementRules.test.ts
+ M src/wxhl-003/__tests__/settlementStore.test.ts
+ M src/wxhl-003/__tests__/statusbarDerivedCombat.test.ts
+ M src/wxhl-003/cdn-loader.js
+ M src/wxhl-003/crTable.ts
+ M src/wxhl-003/crafting/CraftingView.vue
+ M src/wxhl-003/crafting/__tests__/blueprintAI.test.ts
+ M src/wxhl-003/crafting/__tests__/craft.test.ts
+ M src/wxhl-003/crafting/__tests__/equipTables.test.ts
+ M src/wxhl-003/crafting/__tests__/store.test.ts
+ M src/wxhl-003/crafting/blueprintAI.ts
+ M src/wxhl-003/crafting/equipTables.ts
+ M src/wxhl-003/crafting/recipes.ts
+ M src/wxhl-003/crafting/store.ts
+ M src/wxhl-003/data.ts
+ M src/wxhl-003/dice.ts
+ M src/wxhl-003/dungeonGen.ts
+ M src/wxhl-003/dungeonRules.ts
+ M src/wxhl-003/dungeonTagged.ts
+ M src/wxhl-003/enemyRules.ts
+ M src/wxhl-003/forumPrompts.ts
+ M src/wxhl-003/gallery/GalleryView.vue
+ M src/wxhl-003/gallery/api.ts
+ M src/wxhl-003/imprint/catalog.ts
+ M src/wxhl-003/imprint/mount.ts
+ M src/wxhl-003/mobile-compat.js
+ M src/wxhl-003/settlementGen.ts
+ M src/wxhl-003/settlementRules.ts
+ M src/wxhl-003/statusbar/assets/agi.webp
+ M src/wxhl-003/statusbar/assets/cons.webp
+ M src/wxhl-003/statusbar/assets/per.webp
+ M src/wxhl-003/statusbar/assets/str.webp
+ M src/wxhl-003/statusbar/autoCalc.ts
+ M src/wxhl-003/statusbar/core.ts
+ M src/wxhl-003/statusbar/derivedCombat.ts
+ M src/wxhl-003/statusbar/template.html
+ M src/wxhl-003/store.ts
+ M webpack.config.ts
+?? src/wxhl-003/__tests__/dungeonBatch3.test.ts
+?? src/wxhl-003/__tests__/dungeonRoutes14.test.ts
+?? src/wxhl-003/__tests__/editableObject.test.ts
+?? src/wxhl-003/__tests__/forumParser.test.ts
+?? src/wxhl-003/__tests__/forumRank.test.ts
+?? src/wxhl-003/__tests__/forumStorage.test.ts
+?? src/wxhl-003/__tests__/forumStore.test.ts
+?? src/wxhl-003/__tests__/mapActions.test.ts
+?? src/wxhl-003/__tests__/market.test.ts
+?? src/wxhl-003/__tests__/mobileCompat.test.ts
+?? src/wxhl-003/__tests__/mobility.test.ts
+?? src/wxhl-003/__tests__/panelRegex.test.ts
+?? src/wxhl-003/__tests__/sessionLock.test.ts
+?? src/wxhl-003/__tests__/timeline.test.ts
+?? src/wxhl-003/dungeonRoster.ts
+?? src/wxhl-003/dungeonTarget.ts
+?? src/wxhl-003/forumParser.ts
+?? src/wxhl-003/forumRank.ts
+?? src/wxhl-003/forumStorage.ts
+?? src/wxhl-003/gallery/__tests__/profiles.test.ts
+?? src/wxhl-003/gallery/profiles.json
+?? src/wxhl-003/gallery/profiles.ts
+?? src/wxhl-003/map/
+?? src/wxhl-003/sessionLock.ts
+?? src/wxhl-003/timeline/

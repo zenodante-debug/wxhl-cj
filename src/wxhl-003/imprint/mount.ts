@@ -1,4 +1,5 @@
 import { IMPRINT_CATALOG, type ImprintCatalogEntry, type ImprintKind } from './catalog';
+import { 计算主CON生命倍率后上限 } from '../statusbar/autoCalc';
 
 export interface ImprintItem extends ImprintCatalogEntry {
   attr?: string;
@@ -22,88 +23,28 @@ export interface ImprintTally {
   used: number;
 }
 
-// 原卡开局目录仅提供名称、点价与检索词。以下是局中学习时可预览的 Lv.1 被动。
-// 只影响指定情境下的判定，由原卡 GM 结算，不把条件加成写进常驻属性。
-const IMPRINT_PASSIVES: Record<string, string> = {
-  f1: 'STR 持剑正面迎击时，剑术命中检定 +2',
-  f2: 'STR 持刀挥斩时，刀术命中检定 +2',
-  f3: 'STR 以长兵器拦截靠近的敌人时，命中检定 +2',
-  f4: 'STR 用重兵器打击格挡中的目标时，命中检定 +2',
-  f5: 'STR 徒手与贴身目标交锋时，格斗命中检定 +2',
-  f6: 'STR 持盾承受正面攻击时，格挡检定 +2',
-  f7: 'AGI 从隐蔽处发射暗器时，命中检定 +2',
-  f8: 'CON 承受钝器打击时，对震荡的抗性检定 +2',
-  f9: 'AGI 未穿重甲时，闪避反应检定 +2',
-  f10: 'AGI 双手稳定持枪时，射击命中检定 +2',
-  f11: 'AGI 用弓弩瞄准后射击时，命中检定 +2',
-  f12: 'AGI 投掷手持武器时，命中检定 +2',
-  f13: 'AGI 穿轻甲贴近掩体时，潜行检定 +2',
-  f14: 'CON 穿重甲站稳时，抵抗击退的检定 +2',
-  f15: 'AGI 自潜行状态发起近身刺杀时，首击命中检定 +2',
-  f16: 'PER 对可燃目标施放火系攻击时，命中检定 +2',
-  f17: 'PER 以冰系术法攻击潮湿目标时，命中检定 +2',
-  f18: 'PER 用雷系术法攻击导电目标时，命中检定 +2',
-  f19: 'PER 操纵风刃攻击移动中的目标时，命中检定 +2',
-  f20: 'PER 双脚接触地面时，土系术法命中检定 +2',
-  f21: 'PER 在天然水源附近施展水系术法时，命中检定 +2',
-  f22: 'PER 以神圣祷言抵抗诅咒时，豁免检定 +2',
-  f23: 'PER 在弱光中施放暗影法术时，命中检定 +2',
-  f24: 'PER 操纵亡灵攻击生者时，受控亡灵命中检定 +2',
-  f25: 'PER 身处林地时，辨认潜伏目标的反隐检定 +2',
-  f26: 'PER 以念动力抛射实物时，命中检定 +2',
-  f27: 'PER 以阴阳术式攻击灵体时，命中检定 +2',
-  f28: 'AGI 经短距离冲刺后施展忍体术时，首击命中检定 +2',
-  f29: 'PER 遥控飞剑直刺时，命中检定 +2',
-  f30: 'CON 调息运功时，抵抗气息紊乱的检定 +2',
-  f31: 'PER 维持观想时，抵抗幻象的豁免检定 +2',
-  f32: 'PER 按配方调制炼金药剂时，制造检定 +2',
-  f33: 'STR 使用锻炉打造金属武器时，制造检定 +2',
-  f34: 'PER 组装机械装置时，制造检定 +2',
-  f35: 'AGI 缝制布甲或皮甲时，制造检定 +2',
-  f36: 'PER 用符墨绘制符箓时，制造检定 +2',
-  f37: 'PER 操作丹炉炼制丹药时，制造检定 +2',
-  f38: 'PER 在战场上进行紧急止血时，急救检定 +2',
-  f39: 'PER 将食材制成补给品时，烹饪检定 +2',
-  f40: 'PER 接入终端破解电子门禁时，技术检定 +2',
-  f41: 'AGI 操纵载具规避障碍时，驾驶检定 +2',
-  x1: 'STR 以剑招架近身攻击时，招架检定 +4',
-  x2: 'AGI 自收刀入鞘状态拔刀反击时，首击命中检定 +4',
-  x3: 'STR 以枪尖封锁对手进路时，拦截命中检定 +4',
-  x4: 'STR 以双手重兵击打盾牌或重甲时，命中检定 +4',
-  x5: 'STR 贴身施展肘击或靠打时，命中检定 +4',
-  x6: 'CON 运劲护体时，抵抗物理眩晕的检定 +4',
-  x7: 'STR 成功格挡后用盾反击时，命中检定 +4',
-  x8: 'AGI 同时掷出多枚暗器时，首个目标的命中检定 +4',
-  x9: 'AGI 近身闪避后脱离包围时，下一次闪避检定 +4',
-  x10: 'AGI 贴身缠斗中使用短枪时，射击命中检定 +4',
-  x11: 'AGI 用弓弩对远处目标进行部位射击时，命中检定 +4',
-  x12: 'AGI 投掷临时拾取的物体攻击时，命中检定 +4',
-  x13: 'AGI 借阴影转移掩体时，潜行检定 +4',
-  x14: 'CON 穿动力装甲硬抗冲击时，抵抗失衡检定 +4',
-  x15: 'AGI 从目标视野外发动无声近战时，首击命中检定 +4',
-  x16: 'PER 对已经燃烧的目标施放火系术法时，命中检定 +4',
-  x17: 'PER 用冰系术法攻击减速目标时，命中检定 +4',
-  x18: 'PER 用雷系术法追击金属护甲目标时，命中检定 +4',
-  x19: 'PER 以风系术法攻击空中目标时，命中检定 +4',
-  x20: 'PER 从目标脚下发动岩土攻击时，命中检定 +4',
-  x21: 'PER 以水压攻击浸水目标时，命中检定 +4',
-  x22: 'PER 施放经超魔调整的定向法术时，命中检定 +4',
-  x23: 'PER 指挥亡灵合围同一目标时，每轮首名亡灵的命中检定 +4',
-  x24: 'AGI 突变药剂生效期间以剑对付魔物时，命中检定 +4',
-  x25: 'PER 式神与主人共同攻击同一目标时，式神命中检定 +4',
-  x26: 'AGI 与影分身夹击时，本体首击命中检定 +4',
-  x27: 'PER 以灵能对抗精神入侵时，豁免检定 +4',
-  x28: 'PER 令飞剑折返突袭时，回击命中检定 +4',
-  x29: 'PER 吐纳引雷攻击邪祟时，雷法命中检定 +4',
-  x30: 'PER 使用自身丹火炼制丹药时，控火制造检定 +4',
-  x31: 'PER 为锻造装备加装机械部件时，制造检定 +4',
-  x32: 'PER 调和药性冲突的材料时，魔药制造检定 +4',
-  x33: 'AGI 将符文织入防具时，裁缝制造检定 +4',
-  x34: 'PER 在交战中抢救濒死队友时，急救检定 +4',
-  x35: 'PER 烹制供小队共享的强化料理时，制造检定 +4',
-  x36: 'PER 通过神经接口侵入防护网络时，技术检定 +4',
-  x37: 'AGI 驾驶重型载具急转或规避火力时，驾驶检定 +4',
-};
+// 捏人目录未指定关联属性。保留手机既有映射，新增专长按同系技艺归类。
+const featAttributes = new Map<string, string>();
+for (const [attr, ids] of Object.entries({
+  STR: 'f1 f2 f3 f4 f5 f6 f33 f43 f53 x1 x3 x4 x5 x7 x41 x53',
+  AGI: 'f7 f9 f10 f11 f12 f13 f15 f28 f35 f41 f42 f44 f57 f63 x2 x8 x9 x10 x11 x12 x13 x15 x24 x26 x33 x37 x38 x39 x40 x42 x43 x57 x58 x63',
+  CON: 'f8 f14 f30 f59 x6 x14 x59',
+  PER: 'f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f29 f31 f32 f34 f36 f37 f38 f39 f40 f45 f46 f47 f48 f49 f50 f51 f52 f54 f55 f56 f58 f60 f61 f62 f64 x16 x17 x18 x19 x20 x21 x22 x23 x25 x27 x28 x29 x30 x31 x32 x34 x35 x36 x44 x45 x46 x47 x48 x49 x50 x51 x52 x54 x55 x56 x60 x61 x62 x64',
+})) {
+  for (const id of ids.split(' ')) featAttributes.set(id, attr);
+}
+
+// wxhl-nr 的 TIER_NOTES 按类别拆分，条件加成只记在被动技能内。
+function featEffect(row: ImprintCatalogEntry) {
+  const life = row.group === '生活与制造';
+  const spell = ['元素亲和', '神术与秘术'].includes(row.group);
+  if (row.tier === 1) {
+    const bonus = life ? '制作检定值+10%' : spell ? '对应法术命中检定值+8%' : '对应体系武器/技能最终命中检定值+8%';
+    return '占1个通用技能槽，' + bonus + '，解锁一阶同系通用技能准入';
+  }
+  const bonus = life ? '制作检定值+18%且材料损耗率-15%' : '对应体系最终命中检定值+12%且效果乘区增伤+10%';
+  return '占1个通用技能槽，' + bonus + '，一阶期间提前解锁同系一阶高级技能准入，二阶直接解锁二阶同系准入';
+}
 
 const IMPRINT_LABELS: Record<ImprintKind | 'owned', string> = {
   negative: '负面特质',
@@ -115,6 +56,7 @@ const IMPRINT_LABELS: Record<ImprintKind | 'owned', string> = {
 const IMPRINT_BARRED: Record<string, string[]> = {
   n10: ['f29', 'f30', 'f31', 'f36', 'f37', 'x28', 'x29', 'x30'],
   n11: [
+    'x44',
     'f16',
     'f17',
     'f18',
@@ -136,7 +78,7 @@ const IMPRINT_BARRED: Record<string, string[]> = {
     'x29',
     'x30',
   ],
-  n22: ['f10', 'f11', 'x10', 'x11'],
+  n22: ['f10', 'f11', 'x10', 'x11', 'f42', 'f43', 'x38', 'x39', 'x40', 'x41', 'x42'],
   n23: ['f1', 'f2', 'f3', 'x1', 'x2', 'x3', 'x24'],
 };
 
@@ -154,29 +96,30 @@ const IMPRINT_PERCENTAGES: Record<string, Record<string, number>> = {
   p11: { MP: 30 },
   p12: { MP: 55 },
   p15: { HP: 20 },
-  p19: { 耐力: 40 },
+  p19: { 耐力: 30 },
   p23: { 耐力: 18, MP: 18 },
   p24: { 耐力: 35, MP: 35 },
   p25: { 耐力: 50, MP: 50 },
   p26: { 闪避: 14 },
-  p45: { MP: 18 },
-  p46: { MP: 35 },
+  p45: { MP: 15 },
+  p46: { MP: 30 },
   p47: { MP: 60 },
   p53: { HP: 35 },
-  p69: { HP: 20, 防御: 18 },
+  p69: { HP: 35, 防御: 24 },
   p71: { 负重: 35 },
-  p124: { MP: 25, 耐力: 25 },
-  n1: { 负重: -25 },
-  n2: { 负重: -45 },
-  n3: { 移动距离: -20, 闪避: -12 },
-  n4: { 移动距离: -35, 闪避: -22 },
-  n5: { HP: -20, 防御: -18 },
-  n6: { HP: -35, 防御: -30 },
-  n7: { 耐力: -25 },
-  n8: { 耐力: -40 },
-  n10: { MP: -20, 耐力: -20 },
-  n11: { MP: -50 },
-  n18: { HP: -12 },
+  p124: { MP: 35, 耐力: 35 },
+  p197: { HP: 30, 耐力: 30 },
+  n1: { 负重: -30 },
+  n2: { 负重: -55 },
+  n3: { 移动距离: -25, 闪避: -18 },
+  n4: { 移动距离: -40, 闪避: -32 },
+  n5: { HP: -35, 防御: -26 },
+  n6: { HP: -45, 防御: -38 },
+  n7: { 耐力: -30 },
+  n8: { 耐力: -50 },
+  n10: { MP: -30, 耐力: -30 },
+  n11: { MP: -55 },
+  n18: { HP: -25 },
   n26: { MP: -25 },
   n27: { MP: -45 },
 };
@@ -184,7 +127,7 @@ const IMPRINT_PERCENTAGES: Record<string, Record<string, number>> = {
 const IMPRINT_STATIC_ADDS: Record<string, Record<string, number>> = {
   p6: { 暴击率: 10, 暴击倍率: 0.3 },
   p9: { 韧性: 15, 减伤率: 12 },
-  n50: { 韧性: -15 },
+  n50: { 韧性: -18 },
 };
 
 const STAT_FIELDS: Record<string, string> = {
@@ -205,9 +148,13 @@ const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
 export const IMPRINT_ITEMS: ImprintItem[] = IMPRINT_CATALOG.map(row => {
   if (!row.tier) return { ...row, effect: row.effect || '' };
-  const passive = IMPRINT_PASSIVES[row.id] || '';
-  return { ...row, attr: passive.slice(0, 3), effect: passive.slice(4) };
+  return { ...row, attr: featAttributes.get(row.id), effect: featEffect(row) };
 });
+
+export function imprintGrade(row: ImprintItem) {
+  if (row.kind !== 'positive') return '';
+  return row.points <= -30 ? '神话' : row.points <= -20 ? '破格' : row.points <= -10 ? '异数' : '';
+}
 
 export const IMPRINT_BY_ID = new Map<string, ImprintItem>(IMPRINT_ITEMS.map(x => [x.id, x]));
 
@@ -225,6 +172,8 @@ for (const row of IMPRINT_ITEMS) {
   IMPRINT_NAMES.set(normalizeImprintName(row.name), row);
   if (row.short) IMPRINT_NAMES.set(normalizeImprintName(row.short), row);
 }
+
+IMPRINT_NAMES.set('爆破艺术大师', IMPRINT_BY_ID.get('p98')!); // 兼容旧版名称
 
 export function identifyImprint(key: string, value?: any): ImprintItem | undefined {
   for (const name of [key, value?.名称, value?.技能名称, value?.特质名]) {
@@ -365,12 +314,16 @@ export function applyImprintStats(actor: any, chosen: ImprintItem[]): string[] {
   };
 
   const base = (k: string): number => {
+    if (k === 'HP') {
+      return (Math.max(0, Number(actor.属性?.属性修正值?.CON) || 0) + 5) * 15;
+    }
     if (k === '防御' && stats.重装势能) {
       const con = actor.属性.属性修正值?.CON;
       ensure(Number.isFinite(con) && isMap(actor.装备), '请先刷新小手机的装备和属性。');
       return (
-        Math.floor((con + 5) * 0.2) +
-        Object.values(actor.装备).reduce((n: number, v: any) => n + (Number(v?.装备防御) || 0), 0)
+        Math.floor((Math.max(0, con) + 5) * 0.2) +
+        Object.values(actor.装备).reduce((n: number, v: any) => n + (Number(v?.装备防御) || 0), 0) +
+        (Number(stats.常驻真实防御) || 0)
       );
     }
     return read(STAT_FIELDS[k] || k) - extra(k);
@@ -378,7 +331,7 @@ export function applyImprintStats(actor: any, chosen: ImprintItem[]): string[] {
 
   for (const row of chosen) {
     for (const [k, p] of Object.entries(IMPRINT_PERCENTAGES[row.id] || {})) {
-      add(k, Math.floor((base(k) * p) / 100));
+      add(k, Math.sign(p) * Math.floor((base(k) * Math.abs(p)) / 100));
     }
     for (const [k, v] of Object.entries(IMPRINT_STATIC_ADDS[row.id] || {})) {
       add(k, k === '减伤率' ? ((100 - extra(k)) * v) / 100 : v);
@@ -402,19 +355,20 @@ export function applyImprintStats(actor: any, chosen: ImprintItem[]): string[] {
     );
     if (!delta && !(k === '韧性' && v < 0)) continue;
     stats[k + '额外加成'] = round4(extra(k) + (k === '韧性' ? v : delta));
-    stats[key] = round4(read(key) + delta);
+    stats[key] = k === 'HP' ? Math.max(1, 计算主CON生命倍率后上限(actor, base(k) + extra(k))) : round4(read(key) + delta);
     if (['HP', 'MP', '耐力'].includes(k)) {
       stats[k + '_当前'] = Math.min(read(k + '_当前'), stats[key]);
     }
     if (k === '防御' && stats.重装势能) {
-      stats[key] = Math.floor((base(k) + extra(k)) * (1 + read('重装势能') / 100));
+      stats[key] = Math.floor((Math.max(0, base(k) + extra(k)) * (100 + read('重装势能'))) / 100);
     }
     changes.push(
       k === '韧性' ? '韧性额外加成' + signed(v) : key + signed(round4(stats[key] - actor.衍生属性[key])),
     );
   }
   if ('防御' in diff || '减伤率' in diff) {
-    stats.减伤率 = Math.min(90, round4(100 - ((100 - extra('减伤率')) * 100) / (100 + read('防御'))));
+    const capDr = Math.min(70, Math.max(0, extra('减伤率')));
+    stats.减伤率 = Math.round(1e8 * (1 - ((100 - capDr) / 100) * (100 / (100 + Math.max(0, read('防御')))))) / 1e6;
   }
   if (changes.length) actor.衍生属性 = stats;
   return changes;
@@ -761,7 +715,7 @@ export function mountImprint(container: HTMLElement, onBack: () => void): () => 
   const displayName = (x: ImprintItem) => esc(x.name.replace(/_/g, ' · '));
   const badge = (x: ImprintItem) => (x.tier ? grade(x) + '专长' : IMPRINT_LABELS[x.kind]);
   const sub = (x: ImprintItem) =>
-    x.tier ? grade(x) + ' · ' + x.attr + ' · ' + (x.advancesFrom?.join('/') || x.group) : x.group;
+    x.tier ? grade(x) + ' · ' + x.attr + ' · ' + (x.advancesFrom?.join('/') || x.group) : [imprintGrade(x), x.group, x.fit].filter(Boolean).join(' · ');
 
   dom.innerHTML = `<style>${IMPRINT_STYLES}</style>
     <dialog aria-labelledby="title">
@@ -825,7 +779,7 @@ export function mountImprint(container: HTMLElement, onBack: () => void): () => 
         ? ['一阶', '二阶', ...new Set(IMPRINT_ITEMS.filter(x => x.tier).map(x => x.group))]
         : tab === 'owned'
           ? ['负面特质', '正面特质', '专长']
-          : [...new Set(IMPRINT_ITEMS.filter(x => x.kind === tab).map(x => x.group))];
+          : [...(tab === 'positive' ? ['异数', '破格', '神话'] : []), ...new Set(IMPRINT_ITEMS.filter(x => x.kind === tab).map(x => x.group))];
     group.innerHTML = ['全部分类', ...groups].map(g => `<option>${esc(g)}</option>`).join('');
     list.scrollTop = 0;
   }
@@ -851,7 +805,7 @@ export function mountImprint(container: HTMLElement, onBack: () => void): () => 
     const selected = group.selectedIndex > 0 ? group.value : '';
     const filtered = (tab === 'picks' ? chosen : tab === 'owned' ? owned : IMPRINT_ITEMS.filter(x => x.kind === tab)).filter(
       row => {
-        if (selected && ![row.group, row.tier ? grade(row) : '', IMPRINT_LABELS[row.kind]].includes(selected)) return false;
+        if (selected && ![row.group, imprintGrade(row), row.tier ? grade(row) : '', IMPRINT_LABELS[row.kind]].includes(selected)) return false;
         return !text || normalizeImprintName([row.name, row.effect, sub(row), badge(row)].join(' ')).includes(text);
       },
     );

@@ -92,6 +92,14 @@ describe('computeSettlement · 资格分与战绩解析', () => {
 });
 
 describe('computeSettlement · 倍率', () => {
+  it.each([['一阶', 1, 1], ['二阶', 2, 4], ['三阶', 3, 9], ['四阶', 4, 16], ['五阶', 5, 25]] as const)(
+    '%s 的 EXP 按阶数，UP 按阶数平方结算', (阶位, rank, K) => {
+      const r = computeSettlement({ ...基准输入, 阶位 }, 满骰());
+      expect(r.最终EXP).toBe(300 * rank);
+      expect(r.最终UP).toBe(150 * K);
+    },
+  );
+
   it('最终EXP = 基础 × 评价 × CR × 位阶', () => {
     const r = computeSettlement(基准输入, 满骰());
     expect(r.评价倍率).toBe(2.0);
@@ -99,7 +107,7 @@ describe('computeSettlement · 倍率', () => {
     expect(r.CR奖励倍率).toBe(1.5);
     expect(r.位阶修正).toBe(3);            // 三阶
     expect(r.最终EXP).toBe(100 * 2.0 * 1.5 * 3);   // 900
-    expect(r.最终UP).toBe(50 * 2.0 * 1.5 * 3);     // 450
+    expect(r.最终UP).toBe(50 * 2.0 * 1.5 * 9);
   });
 
   it('CR 按区间分档, 不是 Math.floor（4.3 / 6.2 / 8.4 三处 floor 会落到低一档）', () => {
@@ -189,21 +197,17 @@ describe('computeSettlement · CR / 周期 / 时间 / 资格分', () => {
     expect(r.更新后回廊态度).toBe('重视');
   });
 
-  it('周期 10 + 1 = 1', () => {
-    expect(computeSettlement({ ...基准输入, 旧周期: 3 }, 满骰()).新周期).toBe(4);
-    expect(computeSettlement({ ...基准输入, 旧周期: 10 }, 满骰()).新周期).toBe(1);
+  it.each([1, 3, 5, 9, 10])('发奖期间保持第 %i 周期和进本日期', 旧周期 => {
+    const c = computeSettlement({ ...基准输入, 旧周期, 副本天数: 72, 现实时间: '深夜23:59' }, 满骰());
+    expect(c.新周期).toBe(旧周期);
+    expect(c.新现实日期).toBe('2025年5月10日');
   });
 
-  it('现实日期按 24:1 换算推进（副本 1 天 = 现实 1 小时，含跨日/跨月/跨年）', () => {
-    expect(computeSettlement({ ...基准输入, 副本天数: 3 }, 满骰()).新现实日期).toBe('2025年5月10日');
-    expect(computeSettlement({ ...基准输入, 副本天数: 3, 现实时间: '晚上10:00' }, 满骰()).新现实日期).toBe('2025年5月11日');
-    expect(computeSettlement({ ...基准输入, 副本天数: 72 }, 满骰()).新现实日期).toBe('2025年5月13日');
-    expect(computeSettlement({ ...基准输入, 现实日期: '2025年5月30日', 副本天数: 72 }, 满骰()).新现实日期).toBe('2025年6月2日');
-    expect(computeSettlement({ ...基准输入, 现实日期: '2025年12月30日', 副本天数: 72 }, 满骰()).新现实日期).toBe('2026年1月2日');
-  });
-
-  it('现实日期格式不认识时不猜, 返回空串', () => {
-    expect(computeSettlement({ ...基准输入, 现实日期: '不知道' }, 满骰()).新现实日期).toBe('');
+  it('只有进本 CR10 且完整通关才回调，奖励取进本档', () => {
+    const input = { ...基准输入, 进本CR: 4.3, CR: 10 };
+    expect(computeSettlement(input, 满骰())).toMatchObject({ 更新后CR: 10, CR态度: '关注' });
+    expect(computeSettlement({ ...input, 进本CR: 10, CR: 8 }, 满骰()).更新后CR).toBe(3);
+    expect(computeSettlement({ ...input, 进本CR: 10, 主线完成: false, 评价等级: 'D' }, 满骰()).更新后CR).toBe(9);
   });
 
   it('资格分累加', () => {
@@ -284,7 +288,7 @@ describe('computeSettlement · 第 2 轮补钉', () => {
     expect(r.CR态度).toBe('炼狱');
     expect(r.CR奖励倍率).toBe(15.0);
     expect(r.最终EXP).toBe(9000);    // 100 × 2.0 × 15.0 × 3 —— 倍率真的用进了存档数值
-    expect(r.最终UP).toBe(4500);     // 50 × 2.0 × 15.0 × 3
+    expect(r.最终UP).toBe(13500);    // 50 × 2.0 × 15.0 × 9
     expect(r.更新后CR).toBe(3);
   });
 
@@ -307,6 +311,7 @@ describe('computeSettlement · 第 2 轮补钉', () => {
   it('阶位认不出来时抛错, 不静默按一阶算', () => {
     expect(() => computeSettlement({ ...基准输入, 阶位: '六阶' }, 满骰())).toThrow();
     expect(() => computeSettlement({ ...基准输入, 阶位: '无' }, 满骰())).toThrow();
+    expect(() => computeSettlement({ ...基准输入, 阶位: '超脱' }, 满骰())).toThrow();
     expect(() => computeSettlement({ ...基准输入, 阶位: '' }, 满骰())).toThrow();
   });
 
@@ -324,8 +329,8 @@ describe('computeSettlement · 第 2 轮补钉', () => {
     expect(() => computeSettlement({ ...基准输入, 评价等级: 'F' }, 满骰())).toThrow(/抹杀/);
   });
 
-  it('周期 9 + 1 = 10（不是「>= 10 就归 1」）', () => {
-    expect(computeSettlement({ ...基准输入, 旧周期: 9 }, 满骰()).新周期).toBe(10);
+  it('周期超过 10 拒绝结算', () => {
+    expect(() => computeSettlement({ ...基准输入, 旧周期: 11 }, 满骰())).toThrow(/周期/);
   });
 });
 
@@ -417,6 +422,7 @@ describe('assembleSettlementPanel', () => {
   it('数字来自 computed 而不是 AI', () => {
     expect(p).toContain('## 最终EXP: 900');
     expect(p).toContain('## 位阶修正: ×3');
+    expect(p).toContain('阶位系数 K: ×9（UP）');
     expect(p).toContain('## CR奖励倍率: ×150%');
   });
 
@@ -458,19 +464,11 @@ describe('buildSettlementWrites', () => {
     expect(取(['小队', '成员', '阿澈', '背包', '现金UP', '数量'])).toBe(0 + c.最终UP);
   });
 
-  it('清空与清零', () => {
-    for (const k of ['其他契约者', '副本角色', '其他契约者名单', '固有角色名单']) {
-      expect(取([k])).toEqual({});
+  it('已结滞留不清场、不推进时间与日历，不代写称号', () => {
+    for (const k of ['其他契约者', '副本角色', '其他契约者名单', '固有角色名单', '当前副本元数据', '赛季信息', '当前时间']) {
+      expect(w.some(x => x.路径[0] === k)).toBe(false);
     }
-    expect(取(['当前副本元数据', '副本名称'])).toBe('未生成');
-    expect(取(['当前副本任务', '主线任务', '名称'])).toBe('无');
-  });
-
-  it('2026-09-25 改: **不写**副本经历与称号（改由正文 AI 用 MVU 命令补写）', () => {
-    // 这两项的内容（称号名与效果、一句话史诗总结）该由叙事那边定, 模块只能编 ——
-    // 两边都写就会出现「面板/存档一个称号、正文另一个称号」两份不同源的数。
-    // 断言改成「不写」而不是删掉: 删掉之后把这两行加回来任何测试都不会红。
-    expect(w.some(x => x.路径[0] === '副本经历')).toBe(false);
+    expect(取(['当前副本任务', '主线任务', '名称'])).toBeUndefined();
     expect(w.some(x => x.路径.join('.') === '头部.称号.备用称号（只记录不生效）')).toBe(false);
     expect(w.some(x => x.路径.join('.') === '头部.称号.当前称号')).toBe(false);
     expect(w.some(x => x.路径[0] === '头部' && x.路径[1] === '称号')).toBe(false);
@@ -720,27 +718,10 @@ describe('说明 为空时印显式占位, 不静默丢掉整段', () => {
 // 所以下面每条都尽量按**值**断言（不断前缀、不断「包含了某几个词」）。
 // ────────────────────────────────────────────────────────────────────
 
-describe('现实日期 与 现实时间是两个字段（跨模块接缝, 终审 #1）', () => {
-  it('喂进来的是**时刻**时 加天数 如实返回空串（此前零覆盖的降级分支）', () => {
-    // store 曾把 `当前时间.现实时间`（凌晨00:01）当 `现实日期` 传进来 —— 正则锚定 `年月日`,
-    // 于是恒返回 '', `当前时间.现实日期` 永不更新, 面板还恒印「现实日期格式无法识别」
-    expect(computeSettlement({ ...基准输入, 现实日期: '凌晨00:01' }, 满骰()).新现实日期).toBe('');
-    expect(computeSettlement({ ...基准输入, 现实日期: '00:01' }, 满骰()).新现实日期).toBe('');
-    // 反退化: 同一份输入换成**日期**就必须算得出（24:1 下 72 副本天 = +3 现实天）, 否则上面那句在「加天数恒返回空串」下也绿
-    expect(computeSettlement({ ...基准输入, 现实日期: '2025年5月10日', 副本天数: 72 }, 满骰()).新现实日期).toBe('2025年5月13日');
-  });
-
-  it('面板的现实时间 = 新日期 + 时刻后缀（按整值断言, 不只断前缀）', () => {
-    const c = computeSettlement({ ...基准输入, 副本天数: 72 }, 满骰());   // 2025年5月10日 + 72 副本天 = +3 现实天
-    const p = assembleSettlementPanel(c, 假AI, 假快照 as any);
-    expect(p).toContain('## 现实时间: 2025年5月13日 凌晨00:01');
-    expect(p).not.toContain('现实日期格式无法识别');
-  });
-
-  it('日期认不出来时, 面板如实说「未更新」并把时刻原样摆出来（不猜）', () => {
-    const c = computeSettlement({ ...基准输入, 现实日期: '凌晨00:01' }, 满骰());
-    const p = assembleSettlementPanel(c, 假AI, 假快照 as any);
-    expect(p).toContain('## 现实时间: 凌晨00:01（现实日期格式无法识别, 本次未更新现实日期）');
+describe('已结滞留日期', () => {
+  it('展示冻结的日期和时刻，未提前折算', () => {
+    const c = computeSettlement({ ...基准输入, 副本天数: 72 }, 满骰());
+    expect(assembleSettlementPanel(c, 假AI, 假快照 as any)).toContain('## 现实时间: 2025年5月10日 凌晨00:01');
   });
 });
 
@@ -814,8 +795,8 @@ describe('资格分 的成就项 / 隐藏项只计变量里存在的条目（终
 
 describe('旧周期 不做 `|| 1` 静默兜底（终审 #5）', () => {
   it('1~10 的整数照算', () => {
-    expect(computeSettlement({ ...基准输入, 旧周期: 1 }, 满骰()).新周期).toBe(2);
-    expect(computeSettlement({ ...基准输入, 旧周期: 10 }, 满骰()).新周期).toBe(1);
+    expect(computeSettlement({ ...基准输入, 旧周期: 1 }, 满骰()).新周期).toBe(1);
+    expect(computeSettlement({ ...基准输入, 旧周期: 10 }, 满骰()).新周期).toBe(10);
   });
 
   it('缺失 / 0 / 非整数一律抛错, 不静默按「周期 1」算', () => {

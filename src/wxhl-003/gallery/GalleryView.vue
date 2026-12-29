@@ -1,133 +1,211 @@
 <template>
-  <div class="gallery-page">
+  <div class="gallery-page" @keydown.stop @keyup.stop>
     <div class="gallery-header">
-      <button class="hdr-btn" @click="emit('close')">
+      <button class="hdr-btn" aria-label="返回桌面" @click="emit('close')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="15 18 9 12 15 6" />
         </svg>
       </button>
       <span class="hdr-title">角色图鉴</span>
       <span class="hdr-total">{{ headerTotal }}</span>
-      <button class="hdr-btn" :disabled="loading" @click="load">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          :class="{ spinning: loading }"
-        >
+      <button class="hdr-btn" aria-label="刷新立绘" :disabled="loading" @click="load">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" :class="{ spinning: loading }">
           <polyline points="23 4 23 10 17 10" />
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
         </svg>
       </button>
     </div>
 
-    <div v-if="loading && !manifest" class="state-box">读取相册中…</div>
-
-    <div v-else-if="error" class="state-box error">
-      <div class="state-text">{{ error }}</div>
-      <button class="retry-btn" @click="load">重试</button>
-    </div>
-
-    <div v-else-if="manifest && manifest.characters.length === 0" class="state-box">
-      暂无立绘，去图床传图后点刷新
-    </div>
-
-    <!-- 详情：单角色大图浏览 -->
-    <template v-else-if="current">
+    <div v-if="error" class="sync-message">{{ error }} <button @click="load">重试</button></div>
+    <template v-if="current">
       <div class="detail-bar">
-        <button class="hdr-btn" @click="backToGrid">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="15 18 9 12 15 6" />
-          </svg>
-        </button>
+        <button class="hdr-btn" aria-label="返回角色列表" @click="backToGrid">‹</button>
         <span class="detail-name">{{ current.name }}</span>
-        <span class="detail-fav">好感度 {{ favorText(current.name) }}</span>
-        <span class="detail-idx">{{ idx + 1 }}/{{ current.images.length }}</span>
+        <button v-if="currentImage && current.profile" class="mode" @click="imageOnly = !imageOnly">
+          {{ imageOnly ? '显示简介' : '只看立绘' }}
+        </button>
+        <span v-if="currentImage" class="detail-idx">{{ idx + 1 }} / {{ current.images.length }}</span>
       </div>
-      <div class="detail-stage" @touchstart.passive="onTouchStart" @touchend="onTouchEnd">
-        <button class="nav-btn prev" :disabled="idx === 0" @click="prev">‹</button>
+      <div v-if="currentImage" class="detail-stage" @touchstart.passive="onTouchStart" @touchend="onTouchEnd">
+        <button
+          v-if="current.images.length > 1"
+          class="nav-btn prev"
+          aria-label="上一张"
+          :disabled="idx === 0"
+          @click="prev"
+        >
+          ‹
+        </button>
         <img
+          :key="currentImage.full"
           class="detail-img"
-          :src="currentImage?.full"
-          :alt="currentImage?.title || current.name"
+          :src="currentImage.full"
+          :alt="currentImage.title || current.name"
           @error="onImgError"
         />
-        <button class="nav-btn next" :disabled="idx === current.images.length - 1" @click="next">›</button>
+        <button
+          v-if="current.images.length > 1"
+          class="nav-btn next"
+          aria-label="下一张"
+          :disabled="idx === current.images.length - 1"
+          @click="next"
+        >
+          ›
+        </button>
       </div>
-      <div class="detail-caption">{{ currentImage?.title || current.name }}</div>
+      <div v-else class="seal large">
+        <span>{{ current.name[0] }}</span
+        >{{ loading ? '正在同步立绘' : '尚未收录立绘' }}
+      </div>
+      <div v-if="imageOnly && currentImage" class="detail-caption">{{ currentImage.title || current.name }}</div>
+      <section v-else-if="current.profile" class="dossier" :class="{ expanded: !currentImage }">
+        <div class="rubric">人物档案　/　初登场 · {{ current.profile.tier }}</div>
+        <h2>{{ current.profile.name }}</h2>
+        <strong>{{ current.profile.role }}</strong>
+        <p>{{ current.profile.bio }}</p>
+        <button class="mode" v-for="source in manualSources" :key="source" @click="bind(source, 0)">
+          解除图组关联 · {{ source }}
+        </button>
+      </section>
+      <section v-else class="dossier">
+        <label
+          >图组「{{ current.name }}」尚未关联档案
+          <select
+            aria-label="关联人物档案"
+            @change="bind(current.name, Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option value="">选择角色…</option>
+            <option v-for="p in profiles" :value="p.id" :key="p.id">{{ p.name }}</option>
+          </select>
+        </label>
+      </section>
     </template>
-
-    <!-- 角色网格 -->
-    <div v-else class="char-grid">
-      <div v-for="c in manifest?.characters ?? []" :key="c.name" class="char-card" @click="openChar(c)">
-        <div class="char-cover">
-          <img :src="c.images[0]?.thumb" :alt="c.name" loading="lazy" @error="onImgError" />
-          <span class="char-count">{{ c.images.length }} 张</span>
-        </div>
-        <span class="char-name">{{ c.name }}</span>
-        <span class="char-fav">❤ {{ favorText(c.name) }}</span>
+    <template v-else>
+      <input
+        v-model.trim="query"
+        class="lookup"
+        aria-label="搜索角色"
+        type="search"
+        placeholder="搜索姓名、别称或身份"
+        @keydown.stop
+      />
+      <div class="char-grid" ref="grid">
+        <button v-for="c in filtered" :key="c.key" class="char-card" @click="openChar(c)">
+          <div class="char-cover">
+            <img
+              v-if="c.images.length"
+              :key="c.images[0].full"
+              :src="c.images[0].thumb || c.images[0].full"
+              :alt="c.name"
+              loading="lazy"
+              @error="onImgError"
+            />
+            <div v-else class="seal">
+              <span>{{ c.name[0] }}</span>
+            </div>
+            <span class="char-count">{{
+              c.images.length ? c.images.length + ' 张' : loading ? '同步中' : '待收录'
+            }}</span>
+          </div>
+          <span class="char-name">{{ c.name }}</span>
+          <span class="char-role">{{ c.profile?.role || '待关联档案' }}</span>
+        </button>
+        <div v-if="!filtered.length" class="no-results">没有找到对应角色</div>
       </div>
-    </div>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { fetchGallery, type GalleryCharacter, type GalleryImage, type GalleryManifest } from './api';
-import { findRelation, readRelations, type Relation } from './relations';
-
+import { computed, nextTick, onMounted, ref } from 'vue';
+import { fetchGallery, type GalleryManifest } from './api';
+import { buildEntries, profiles, type Entry } from './profiles';
 const emit = defineEmits<{ close: [] }>();
-
-const manifest = ref<GalleryManifest | null>(null);
-const loading = ref(false);
-const error = ref('');
-const current = ref<GalleryCharacter | null>(null);
-const idx = ref(0);
-const relations = ref<Record<string, Relation>>({});
-
-/** 好感度展示：读不到记录显示「没有」（简写名走唯一前缀匹配，见 relations.findRelation） */
-function favorText(name: string): string {
-  const rel = findRelation(relations.value, name);
-  if (!rel) return '没有';
-  return String(rel.好感度 ?? 0) + (rel.关系 ? ' · ' + rel.关系 : '');
+const storageKey = 'wxhl003.gallery.links.13';
+function readLinks(): Record<string, number> {
+  try {
+    const v = JSON.parse(localStorage.getItem(storageKey) || '{}');
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  } catch {}
+  return {};
 }
-
-const currentImage = computed<GalleryImage | null>(() => current.value?.images[idx.value] ?? null);
-const headerTotal = computed(() => {
-  if (!manifest.value) return '';
-  const chars = manifest.value.characters;
-  const imgs = chars.reduce((n, c) => n + c.images.length, 0);
-  return `${chars.length} 角色 · ${imgs} 图`;
-});
-
+const links = ref(readLinks());
+const manifest = ref<GalleryManifest | null>(null);
+const loading = ref(false),
+  error = ref(''),
+  query = ref(''),
+  selected = ref(''),
+  idx = ref(0),
+  imageOnly = ref(false);
+const grid = ref<HTMLElement>();
+let top = 0;
+const entries = computed(() => buildEntries(manifest.value?.characters ?? [], links.value));
+const filtered = computed(() =>
+  entries.value.filter(c =>
+    [c.name, c.profile?.name, c.profile?.role, c.profile?.tier, ...(c.profile?.aliases ?? []), ...c.sources]
+      .join(' ')
+      .toLowerCase()
+      .includes(query.value.toLowerCase()),
+  ),
+);
+const current = computed(() => entries.value.find(c => c.key === selected.value));
+const currentImage = computed(() => current.value?.images[idx.value]);
+const manualSources = computed(
+  () => current.value?.sources.filter(s => links.value[s] === current.value?.profile?.id) ?? [],
+);
+const headerTotal = computed(
+  () =>
+    entries.value.length +
+    ' 人 · ' +
+    (loading.value ? '同步中' : entries.value.reduce((sum, c) => sum + c.images.length, 0) + ' 图'),
+);
+function bind(source: string, id: number) {
+  if (id && !profiles.some(p => p.id === id)) return;
+  const next = { ...links.value, [source]: id };
+  if (!id) delete next[source];
+  links.value = next;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+  } catch {
+    error.value = '关联仅在本次打开期间有效';
+  }
+  selected.value = id ? String(id) : 'album:' + source;
+  idx.value = 0;
+  imageOnly.value = false;
+}
 async function load() {
+  if (loading.value) return;
   loading.value = true;
   error.value = '';
-  relations.value = readRelations();
   try {
-    manifest.value = await fetchGallery();
-    // 刷新后若正在看的角色/图片已消失，回网格
-    if (current.value) {
-      const again = manifest.value.characters.find(c => c.name === current.value!.name);
-      current.value = again ?? null;
-      if (current.value && idx.value >= current.value.images.length) idx.value = 0;
-    }
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    const result = await fetchGallery();
+    if (
+      !Array.isArray(result?.characters) ||
+      result.characters.some(
+        c => typeof c.name !== 'string' || !Array.isArray(c.images) || c.images.some(i => !i?.full),
+      )
+    )
+      throw Error();
+    const id = currentImage.value?.id;
+    manifest.value = result;
+    idx.value = Math.max(0, current.value?.images.findIndex(img => img.id === id) ?? 0);
+    if (!current.value) selected.value = '';
+  } catch {
+    error.value = '图床同步失败，仍可查看简介';
   } finally {
     loading.value = false;
   }
 }
-
-function openChar(c: GalleryCharacter) {
-  relations.value = readRelations();
-  current.value = c;
+function openChar(c: Entry) {
+  top = grid.value?.scrollTop ?? 0;
+  selected.value = c.key;
   idx.value = 0;
+  imageOnly.value = false;
 }
-
-function backToGrid() {
-  current.value = null;
+async function backToGrid() {
+  selected.value = '';
+  await nextTick();
+  if (grid.value) grid.value.scrollTop = top;
 }
 
 function prev() {
@@ -167,6 +245,7 @@ onMounted(load);
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
   background: #1a1c22;
   color: #e4e6eb;
   overflow: hidden;
@@ -228,45 +307,23 @@ onMounted(load);
   }
 }
 
-.state-box {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 24px;
-  color: #8a8f99;
-  font-size: 14px;
-  text-align: center;
-}
-
-.state-box.error .state-text {
-  color: #e08a8a;
-  word-break: break-all;
-}
-
-.retry-btn {
-  padding: 8px 24px;
-  border: none;
-  border-radius: 8px;
-  background: #3d5a99;
-  color: #fff;
-  font-size: 14px;
-  cursor: pointer;
-}
-
 .char-grid {
   flex: 1;
   overflow-y: auto;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   padding: 12px;
   align-content: start;
 }
 
 .char-card {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  min-width: 0;
+  align-items: stretch;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -275,7 +332,8 @@ onMounted(load);
 
 .char-cover {
   position: relative;
-  border-radius: 10px;
+  width: 100%;
+  border-radius: 8px;
   overflow: hidden;
   background: #2a2d35;
   aspect-ratio: 3 / 4;
@@ -303,17 +361,6 @@ onMounted(load);
   font-size: 13px;
   text-align: center;
   color: #cfd3dc;
-}
-
-.char-fav {
-  font-size: 11px;
-  text-align: center;
-  color: #a08a90;
-}
-
-.detail-fav {
-  font-size: 12px;
-  color: #c08090;
 }
 
 .detail-bar {
@@ -393,5 +440,127 @@ onMounted(load);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.lookup,
+.dossier select {
+  min-width: 0;
+  background: #16171c;
+  color: #eee6df;
+  border: 1px solid #55433d;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.lookup {
+  margin: 10px 12px 0;
+  flex: none;
+  font-size: 13px;
+}
+.char-role {
+  font-size: 11px;
+  color: #d3ae87;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.char-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.no-results {
+  grid-column: 1/-1;
+  color: #bcaaa1;
+  padding: 18px;
+  text-align: center;
+}
+.seal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  height: 100%;
+  color: #aa8f79;
+  font-size: 12px;
+  background: radial-gradient(ellipse at center, #523531, #241d20 60%, #15171a);
+}
+.seal.large {
+  height: auto;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.seal span {
+  display: grid;
+  place-items: center;
+  border: 1px solid #ab806454;
+  outline: 1px solid #ab80643d;
+  outline-offset: 5px;
+  color: #dcb690;
+  font: 30px/1.2 serif;
+  width: 58px;
+  height: 68px;
+}
+.sync-message {
+  padding: 6px 12px;
+  color: #dfb290;
+  background: #322326;
+  font-size: 12px;
+}
+.sync-message button,
+.mode {
+  border: 1px solid #775446;
+  color: #e0b88e;
+  padding: 4px 7px;
+  background: #281f20;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dossier {
+  flex: none;
+  box-sizing: border-box;
+  max-height: 41%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 18px;
+  background: linear-gradient(118deg, #2d2425, #1e1e24 70%);
+  border-top: 1px solid #795343;
+  color: #e8e0da;
+  font-size: 13px;
+  line-height: 1.75;
+}
+.dossier.expanded {
+  max-height: 65%;
+}
+.dossier select {
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+}
+.rubric {
+  color: #cdab88;
+  letter-spacing: 1.2px;
+  font-size: 11px;
+}
+.dossier h2 {
+  color: #fff0de;
+  font: 600 18px/1.45 serif;
+  margin: 5px 0 2px;
+}
+.dossier strong {
+  color: #e0ae84;
+  font-weight: 500;
+  font-size: 12px;
+}
+.dossier p {
+  margin: 7px 0 0;
+  white-space: normal;
+}
+.detail-bar .hdr-btn {
+  font-size: 23px;
 }
 </style>

@@ -1,22 +1,22 @@
 // ================================================================
 // 工坊改造（移植自 v9 R4 区 __wxhlRemodel* 系列）
 //
-// 三操作: 强化（数值 ×1.2/×0.8）/ 追加效果（AI 生成一条新效果）/ 文字改写（按编辑距离扣属性点）。
+// 原有效果操作: 强化（数值 ×1.2/×0.8）/ 追加效果（AI 生成一条新效果）/ 文字改写（按编辑距离扣属性点）。
 // 本文件是纯逻辑: 目标清单、效果/文本/数值解析、预算、材料分配、效果生成 prompt 与校验。
 // MVU 读写、AI 调用、预览-提交状态机在 crafting/store.ts（复用既有 commit 事务）。
 // ================================================================
 import type { CraftPolicy } from './abilities';
 import { EFFECT_CAP, FORBIDDEN_PATTERNS, checkEffects, type EffectEntry } from './effectRules';
-import { EffectEntrySchema, isBlueprintName, type 材料档案条目 } from './recipes';
+import { EffectEntrySchema, isBlueprintName, 材料类别, type 材料档案条目 } from './recipes';
 
-export const REMODEL_OPERATIONS = ['强化', '追加效果', '文字改写'] as const;
+export const REMODEL_OPERATIONS = ['强化', '追加效果', '同阶升品', '文字改写'] as const;
 export type RemodelOperation = (typeof REMODEL_OPERATIONS)[number];
 
 /** 文字改写的一次性消耗标记（随物品描述走, 换背包/装备形态都不会丢） */
 export const REMODEL_MARK = '【工坊记录】文字改写已使用（每件物品仅限一次）。';
 
 /** 改造适用的品质集合（工坊装备表外, 银色为副本唯一剧情物品但允许带来改造） */
-export const REMODEL_QUALITIES = ['白色', '蓝色', '金色', '紫色', '银色'] as const;
+export const REMODEL_QUALITIES = ['白色', '绿色', '蓝色', '金色', '紫色', '银色'] as const;
 
 /** 强化/追加效果的核心材料消耗数量 */
 export const REMODEL_COST = { 强化: 10, 追加效果: 50 } as const;
@@ -40,6 +40,8 @@ export interface RemodelPreview {
   dc?: number;
   base?: number;
   skill?: number;
+  coefficient?: number;
+  chance?: number;
   /** 背包里同类物品数量 > 1 时, 提交会分离出一件改造后的副本 */
   split: boolean;
 }
@@ -49,6 +51,9 @@ export interface RemodelOutcome {
   target: string;
   type: RemodelOperation;
   success: boolean;
+  result?: import('./craft').CraftResult;
+  damage?: number;
+  pexp?: number;
   roll?: number | null;
   score?: number | null;
   dc?: number;
@@ -79,7 +84,7 @@ export function remodelTargets(player: any): RemodelTarget[] {
       if (String(item.名称 ?? '') === '无' || String(item.类型 ?? '') === '无') continue;
       if (/材料|素材|图纸/.test(String(item.类型 ?? '')) || item.图纸数据) continue;
       if (
-        !/武器|防具|饰品|装备|道具|消耗品/.test(String(item.类型 ?? '')) &&
+        !/武器|防具|饰品|装备|科技单元|科技整机|枪械|道具|消耗品/.test(String(item.类型 ?? '')) &&
         !(item.效果 && typeof item.效果 === 'object')
       ) {
         continue;
@@ -278,7 +283,7 @@ export function remodelWasRewritten(item: any): boolean {
 /** 材料品质: 先看物品自身品质, 没有则退回材料档案 */
 export function materialQuality(item: any, codex: 材料档案条目 | undefined): string {
   const value = String(item?.品质 ?? '');
-  return (REMODEL_QUALITIES as readonly string[]).includes(value) ? value : String(codex?.品质 ?? '白色');
+  return value && value !== '无' ? value : String(codex?.品质 ?? '白色');
 }
 
 /** 同品质可选素材（排除被改造物品自身、图纸、装备类与数量为 0 的条目） */
@@ -292,7 +297,7 @@ export function remodelMaterials(
     .filter(([name, item]) => {
       if (target?.[0] === '背包' && target[1] === name) return false;
       if (!item || typeof item !== 'object' || item.图纸数据 || isBlueprintName(name)) return false;
-      if (/武器|防具|饰品|装备|道具|图纸/.test(String(item.类型 ?? ''))) return false;
+      if (/武器|防具|饰品|装备|科技单元|科技整机|枪械|道具|消耗品|图纸/.test(String(item.类型 ?? ''))) return false;
       const classified = codex[name]?.类别;
       return (
         (/材料|素材/.test(String(item.类型 ?? '')) ||
@@ -400,7 +405,7 @@ ${text}
 export function validateRemodelEffect(
   raw: unknown,
   tier: number,
-  policy: CraftPolicy,
+  _policy: CraftPolicy,
   mode: '固定' | '参考',
   text: string,
 ): { name: string; value: string } {

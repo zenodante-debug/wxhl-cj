@@ -26,7 +26,7 @@ describe('sanitizeDesign · AI 结果硬校验', () => {
     if (!r.ok) return;
     expect(r.数据.配方.名称).toBe('狼王牙刃');
     expect(r.数据.配方.品质).toBe('金色');
-    expect(r.数据.配方.技能要求).toEqual({ 分类: '高级', 等级: 1 }); // 金=高级Lv.1
+    expect(r.数据.配方.技能要求).toEqual({ 分类: '高级', 等级: 3 }); // 金=高级Lv.3
     expect(r.数据.制作者).toBe('AI');
     expect(r.数据.补全).toBe(false);
   });
@@ -89,8 +89,9 @@ describe('sanitizeDesign · AI 结果硬校验', () => {
   // 一律给「高级 Lv.5」会让一张白图纸比金图纸还难做
   const 技能要求用例: [DesignTarget['品质'], '基础' | '高级', number][] = [
     ['白色', '基础', 1],
-    ['蓝色', '基础', 3],
-    ['金色', '高级', 1],
+    ['绿色', '基础', 3],
+    ['蓝色', '高级', 1],
+    ['金色', '高级', 3],
     ['紫色', '高级', 5],
   ];
   it.each(技能要求用例)('技能要求映射：%s → %s Lv.%i', (品质, 分类, 等级) => {
@@ -322,10 +323,10 @@ describe('v2.1 AI 定制', () => {
     核心材料: ['精铁', '兽骨'], 行业: '工程', 设计要求: '会飞的连射炮', 名称: '浮游炮',
   };
   it('装备：AI 给参照模板则采用，成品名取玩家填的名称', () => {
-    const r = sanitizeDesign({ ...rawAI({ 参照模板: '突击步枪' }) }, 目标);
+    const r = sanitizeDesign({ ...rawAI({ 参照模板: '弩' }) }, 目标);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.数据.配方.参照模板).toBe('突击步枪');
+    expect(r.数据.配方.参照模板).toBe('弩');
     expect(r.数据.配方.装备基础).toBe('浮游炮');
     expect(r.数据.配方.成品名).toBe('浮游炮');
   });
@@ -398,7 +399,7 @@ describe('v2.1 AI 定制', () => {
   });
 
   // ---- 道具固定值钳制：上限按品质（设计填补常量） ----
-  it.each([['白色', 60], ['蓝色', 60], ['金色', 120], ['紫色', 200]] as const)(
+  it.each([['白色', 60], ['绿色', 60], ['蓝色', 80], ['金色', 120], ['紫色', 200]] as const)(
     '道具固定值上限按品质：%s → 钳到 %i',
     (品质, 上限) => {
       const t: DesignTarget = { ...目标, 成品类型: '道具', 装备子类: '', 品质 };
@@ -441,7 +442,7 @@ describe('v2.1 AI 定制', () => {
   // ---- 提示词：数值来源表与自由种类名都要说清楚 ----
   it('装备提示词：给出武器模板清单并说明「种类」只是风味名', () => {
     const p = buildDesignPrompt(目标);
-    expect(p).toContain('突击步枪'); // WEAPON_TABLE 的键在清单里
+    expect(p).toContain('弩'); // WEAPON_TABLE 的键在清单里
     expect(p).toContain('参照模板');
     expect(p).toContain('浮游炮');
   });
@@ -459,7 +460,7 @@ describe('v2.1 AI 定制', () => {
 // 现有的合法值靠 mergeBlueprintData 的 base 优先保住（所以 prompt 要求已有值原样返回）
 describe('sanitizeCompletion · v2.1 数值来源', () => {
   function 现有装备(): 图纸数据 {
-    const r = sanitizeDesign(rawAI({ 参照模板: '突击步枪' }), {
+    const r = sanitizeDesign(rawAI({ 参照模板: '弩' }), {
       成品类型: '装备', 装备子类: '武器', 种类: '浮游炮', 品质: '金色', 阶位: 1,
       核心材料: ['精铁'], 行业: '工程', 设计要求: '', 名称: '浮游炮',
     });
@@ -470,7 +471,7 @@ describe('sanitizeCompletion · v2.1 数值来源', () => {
     const r = sanitizeCompletion(rawAI({ 参照模板: '短剑' }), 现有装备(), 1);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.数据.配方.参照模板).toBe('突击步枪');
+    expect(r.数据.配方.参照模板).toBe('弩');
     expect(r.数据.配方.装备基础).toBe('浮游炮');
   });
   it('AI 给非法 参照模板 → 整份拒绝（硬校验先于合流）', () => {
@@ -480,7 +481,7 @@ describe('sanitizeCompletion · v2.1 数值来源', () => {
     const r = sanitizeCompletion(rawAI({ 参照模板: '' }), 现有装备(), 1);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.数据.配方.参照模板).toBe('突击步枪');
+    expect(r.数据.配方.参照模板).toBe('弩');
   });
   it('存档 参照模板 也为空（v2 老图纸）→ 拒（AI 必须按表挑一个）', () => {
     const 老图纸: 图纸数据 = { ...现有装备(), 配方: { ...现有装备().配方, 参照模板: '' } };

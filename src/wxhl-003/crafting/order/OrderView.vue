@@ -40,6 +40,7 @@
           <label>品质
             <select v-model="pub.品质">
               <option value="">不限</option>
+              <option value="蓝色">蓝色</option>
               <option value="金色">金色</option>
               <option value="紫色">紫色</option>
             </select>
@@ -207,7 +208,7 @@ const pub = reactive({
   名称: '',
   成品类型: '装备' as '装备' | '道具',
   装备子类: '' as '' | '武器' | '防具' | '饰品',
-  品质: '' as '' | '金色' | '紫色',
+  品质: '' as '' | '蓝色' | '金色' | '紫色',
   阶位: 0,
   效果要求: '',
   说明: '',

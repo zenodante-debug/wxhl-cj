@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { 归一位阶 } from '../../dice';
 import { classify } from '../priceTable';
-import { validateEquip } from '../equipRules';
+import { armorMaxT1, maxEffectsOf, validateEquip } from '../equipRules';
 
 // ================================================================
 // 装备结构校验（2026-09-23 起只拦结构/数据损坏类问题）：
@@ -32,16 +32,35 @@ describe('validateEquip · 结构校验', () => {
     expect(r.ok).toBe(true);
   });
 
-  it('效果条目 =3 → 警告（破限器合法）；>3 → 拒绝', () => {
+  it('效果条目按品质破限上限：绿/红封2、蓝3、金4、紫/银/红解/黑/灰5', () => {
+    expect(maxEffectsOf('绿色')).toBe(2);
+    expect(maxEffectsOf('红封')).toBe(2);
+    expect(maxEffectsOf('蓝色')).toBe(3);
+    expect(maxEffectsOf('金色')).toBe(4);
+    expect(maxEffectsOf('紫色')).toBe(5);
+    expect(maxEffectsOf('银色')).toBe(5);
+    expect(maxEffectsOf('红解')).toBe(5);
+    expect(maxEffectsOf('黑色')).toBe(5);
+    expect(maxEffectsOf('白色', true)).toBe(5);
+
     const 三效果 = { ...合法蓝武, 效果: { 一: 'a', 二: 'b', 三: 'c' } };
     const r3 = run(三效果);
     expect(r3.errors).toEqual([]);
     expect(r3.warnings.some(w => w.includes('3'))).toBe(true);
 
     const 四效果 = { ...合法蓝武, 效果: { 一: 'a', 二: 'b', 三: 'c', 四: 'd' } };
-    const r4 = run(四效果);
-    expect(r4.ok).toBe(false);
-    expect(r4.errors[0]).toContain('效果');
+    expect(run(四效果).ok).toBe(false); // 蓝上限 3
+    expect(run({ ...四效果, 品质: '金色' }).ok).toBe(true); // 金上限 4
+    expect(run({ ...四效果, 品质: '金色', 效果: { 一: 'a', 二: 'b', 三: 'c', 四: 'd', 五: 'e' } }).ok).toBe(false);
+    expect(run({ ...四效果, 品质: '紫色', 效果: { 一: 'a', 二: 'b', 三: 'c', 四: 'd', 五: 'e' } }).ok).toBe(true); // 紫上限 5
+    expect(run({ ...四效果, 品质: '紫色', 效果: { 一: 'a', 二: 'b', 三: 'c', 四: 'd', 五: 'e', 六: 'f' } }).ok).toBe(false);
+    expect(run({ ...三效果, 品质: '绿色' }).ok).toBe(false); // 绿上限 2
+    expect(run({ ...四效果, 品质: '灰色封印(绿色)', 效果: { 一: 'a', 二: 'b', 三: 'c', 四: 'd', 五: 'e' } }).ok).toBe(true); // 灰上限 5
+  });
+
+  it('一阶防闪上限：常规 20、黑色 30', () => {
+    expect(armorMaxT1('紫色')).toBe(20);
+    expect(armorMaxT1('黑色')).toBe(30);
   });
 
   it('缺少模板字段 → 警告（不拒绝）', () => {
@@ -63,11 +82,14 @@ describe('validateEquip · 结构校验', () => {
     expect(run({ ...合法蓝武, 伤害骰: '无' }).ok).toBe(true); // 无骰（防具/饰品正常）
   });
 
-  it('多骰面写法（4d20 / 14d10 / 6d10 / d20）合法', () => {
+  it('多骰面写法（4d20 / 14d10 / 6d10 / d20 / 弓弩 3d50 / 科技枪械 0）合法', () => {
     expect(run({ ...合法蓝武, 伤害骰: '4d20' }).errors).toEqual([]);
     expect(run({ ...合法蓝武, 伤害骰: '14d10' }).errors).toEqual([]);
     expect(run({ ...合法蓝武, 伤害骰: '6d10' }).errors).toEqual([]);
     expect(run({ ...合法蓝武, 伤害骰: 'd20' }).errors).toEqual([]); // 单骰不带骰数
+    expect(run({ ...合法蓝武, 伤害骰: '3d50' }).errors).toEqual([]); // 弓弩 d50
+    expect(run({ ...合法蓝武, 伤害骰: 0 }).errors).toEqual([]); // 科技枪械固定面板
+    expect(run({ ...合法蓝武, 伤害骰: '0' }).errors).toEqual([]);
   });
 
   it('骰数超上限单独报错（带原值与骰数）', () => {

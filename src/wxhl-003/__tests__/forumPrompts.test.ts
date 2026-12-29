@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildRefreshPrompt, buildRepliesPrompt, buildThreadDetailPrompt } from '../forumPrompts';
+import { buildPlayerSlots, buildRefreshPrompt, buildRepliesPrompt, buildThreadDetailPrompt, FORUM_STYLES, STYLE_LIMIT } from '../forumPrompts';
+import { TIEBA_STYLE } from '../data';
 
 const 分区 = ['complaints', 'intel', 'dungeon', 'build', 'trade'] as const;
 
@@ -54,11 +55,14 @@ describe('buildRefreshPrompt 的注入矩阵', () => {
     }
   });
 
-  it('只有情报区拿到排行榜完整名单', () => {
+  it('只有情报区拿到五榜公开字段', () => {
     const p = buildRefreshPrompt('intel', '', '');
     expect(p).toContain('「天榜之首·执剑镇国」');
-    expect(p).toContain('[「天榜之首·执剑镇国」]燕琉璃 Lv.100');
-    expect(p).toContain('[「人榜之首·无距之刃」]林千尺 Lv.20');
+    expect(p).toContain('第1名 「天榜之首·执剑镇国」 Lv.100 小队：无');
+    expect(p).toContain('第20名 「走狗」 Lv.20 小队：无');
+    expect(p).toContain('第20名 「齿轮公爵」 Lv.80 小队：无');
+    expect(p).not.toContain('[「人榜之首·无距之刃」]林千尺');
+    expect(p).not.toContain('第21赛季');
     for (const s of ['complaints', 'dungeon', 'build', 'trade'] as const) {
       expect(buildRefreshPrompt(s, '', '')).not.toContain('「天榜之首·执剑镇国」');
     }
@@ -100,5 +104,46 @@ describe('buildRepliesPrompt', () => {
     const p = buildRepliesPrompt('dungeon', { title: '我在生化危机里活了三天' }, '[#1 楼主]: 事情是这样的', '');
     expect(p).toContain('我在生化危机里活了三天');
     expect(p).toContain('不要扮演楼主');
+  });
+});
+
+describe('论坛文风和定向生成', () => {
+  const thread = { title: '谁见过红月', author: '商人', replies: 1, preview: '昨天的红月' };
+  function prompts(style: string) {
+    return [
+      buildRefreshPrompt('trade', '', '', { style }),
+      buildThreadDetailPrompt('trade', thread, '', style),
+      buildRepliesPrompt('trade', thread, '讨论内容', '', style),
+    ];
+  }
+
+  it('三处均应用预设或自定义文风，替换默认贴吧要求', () => {
+    for (const style of ['以短诗交流', FORUM_STYLES[1].text]) {
+      for (const prompt of prompts(style)) {
+        expect(prompt).toContain(style);
+        expect(prompt).not.toContain(TIEBA_STYLE);
+      }
+    }
+  });
+
+  it('三处空白和恢复默认都使用原贴吧风格，过长输入被截断', () => {
+    for (const p of [...prompts(' \n '), ...prompts(FORUM_STYLES[0].text)]) expect(p).toContain(TIEBA_STYLE);
+    for (const p of prompts('字'.repeat(STYLE_LIMIT) + '越界标记')) expect(p).not.toContain('越界标记');
+    expect(buildRepliesPrompt('trade', thread, '过早的讨论' + '字'.repeat(4000) + '最新一楼', ''))
+      .not.toContain('过早的讨论');
+  });
+
+  it('玩家槽位按不同事件分配，补位只附所需素材，普通请求不带档案', () => {
+    const events = ['击退潮汐巨人', '夺回遗失航图'].map(event => ({ event, impact: '大', section: 'intel' }));
+    const players = buildPlayerSlots(events, { 头部: { 姓名: '钟楠' } }, '不该读取的剧情');
+    const p = buildRefreshPrompt('build', '', '', { players, missing: [2] });
+    expect(p).toContain('仅生成 1 条');
+    expect(p).toContain('第 2 条（玩家帖）');
+    expect(p).toContain('夺回遗失航图');
+    expect(p).not.toContain('击退潮汐巨人');
+    expect(p).not.toContain('不该读取的剧情');
+    expect(p).not.toContain('8 条帖子必须');
+    expect(buildRefreshPrompt('build', '', '', { players, missing: [5, 6] })).not.toContain('钟楠');
+    expect(buildRefreshPrompt('build', '', '')).not.toContain('玩家档案与称呼');
   });
 });

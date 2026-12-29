@@ -51,16 +51,20 @@ describe('ipHeatOf', () => {
 });
 
 describe('rollBuild', () => {
-  it('11.1 骰序：题材 D13 → 媒介 D21 → 来源地域 D12, 且不再有时代背景骰', () => {
+  it('11.1/14.0 骰序：题材 D13 → 媒介 D21 → 来源地域 D12 → … → 时间限制 → 契约者人数(1d5+3), 且不再有时代背景骰', () => {
     const { build, records } = rollBuild(3, '二阶');
     const labels = records.map(r => r.标签).filter(t => t !== '副本类型（日常规则覆盖）');
     expect(labels).toEqual([
       '副本类型', '题材大类', '媒介来源', '来源地域',
-      '核心特色标签', '队友标签', '副模块', 'IP热度', '时间限制',
+      '核心特色标签', '队友标签', '副模块', 'IP热度', '时间限制', '契约者人数',
     ]);
     expect(records.find(r => r.标签 === '题材大类')!.表达式).toBe('1d13');
     expect(records.find(r => r.标签 === '媒介来源')!.表达式).toBe('1d21');
     expect(records.find(r => r.标签 === '来源地域')!.表达式).toBe('1d12');
+    expect(records.find(r => r.标签 === '契约者人数')!.表达式).toBe('1d5+3');
+    expect(build.契约者人数数).toBeGreaterThanOrEqual(4);
+    expect(build.契约者人数数).toBeLessThanOrEqual(8);
+    expect(build.契约者人数).toBe(build.契约者人数数 + '人');
     expect(records.some(r => r.标签 === '时代背景')).toBe(false);
     expect(build.来源地域).toBeTruthy();
     expect('时代背景' in build).toBe(false);

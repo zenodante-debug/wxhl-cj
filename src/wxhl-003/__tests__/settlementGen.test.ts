@@ -131,7 +131,7 @@ describe('buildSettlementEnterPrompt', () => {
     濒死次数: 0, 副本天数: 3,
     完成的支线: ['收集物资'], 完成的隐藏任务: ['旧日回响'], 达成的成就: ['初见', '血雨初尝'],
     职业专属支线条数: 2, 天赋试炼次数: 1,
-    掉落物品: [{ 名称: '血刃', 品质: '金色', 属性: 'STR+5', 效果: '流血', 数量: 1 }],
+    掉落物品: [{ 名称: '血刃', 品质: '金色', 类型: '道具', 描述: '', 属性: 'STR+5', 效果: '流血', 数量: 1 }],
     称号: { 名称: '血夜行者', 效果: { 嗜血: '击杀回血' } },
     史诗记录: '他在血雨里站成了碑。',
   } as SettlementGenResult;
@@ -149,6 +149,7 @@ describe('buildSettlementEnterPrompt', () => {
     expect(p).toContain(`- CR态度: ${c.CR态度}`);
     expect(p).toContain(`- CR奖励倍率: ×${Math.round(c.CR奖励倍率 * 100)}%`);
     expect(p).toContain(`- 位阶修正: ×${c.位阶修正}`);
+    expect(p).toContain(`阶位系数 K: ×${c.位阶修正 ** 2}（UP）`);
     expect(p).toContain(`- 基础EXP汇总: ${c.基础EXP汇总}`);
     expect(p).toContain(`- 基础UP汇总: ${c.基础UP汇总}`);
     expect(p).toContain(`- 最终EXP: ${c.最终EXP}`);
@@ -220,8 +221,8 @@ describe('buildSettlementEnterPrompt', () => {
   it('第三组: 硬约束逐字在场（整句, 不被 ** 断开）', () => {
     // 这几句是本功能的核心 —— 规则原文里有整套结算流程, AI 看到「结算」极可能自己再跑一遍,
     // 而本模块是累加语义: 重复应用会让玩家数值翻倍且不可撤销。逐字断言, 删一句即红。
-    expect(p).toContain('本次副本的结算已经由系统全部执行完毕');
-    expect(p).toContain('所有变量都已经写进存档了');
+    expect(p).toContain('本场奖励、CR 和赛果已写入存档');
+    expect(p).toContain('禁止推进副本周期');
     expect(p).toContain('所以下面五条是死命令, 必须逐条遵守');
     expect(p).toContain('1. 不要再执行 <副本结算> 的任何结算步骤。结算已经结束了 —— 没有第二次结算。');
     expect(p).toContain('2. 不要再修改任何变量。不要 insert、不要 replace、不要 delta、不要 set 任何字段, 一个都不要改。');
@@ -272,12 +273,14 @@ describe('buildSettlementEnterPrompt', () => {
   it('第四组: 请求叙事结算空间, 并在末尾列出结算后流程的两个选项', () => {
     expect(p).toContain('请以【回廊结算空间】为场景写一段开场叙事');
     expect(p).toContain('进入休息周期');
-    expect(p).toContain('回廊主城停留 24 小时');
+    expect(p).toContain('实际离本后按固定日历');
+    expect(p).toContain('保留本场已结');
+    expect(p).not.toContain('已经清空');
     expect(p).toContain('花费 UP 延长副本滞留');
     expect(p).toContain('50 UP/天');
   });
 
-  // 2026-09-25 改: 称号与副本经历不再由模块写入变量, 改由正文 AI 按本 prompt 补写。
+  // 先登记赛果，正文只补充简要说明。
   // 下面一组钉的就是那一段（称号的 A/S 闸门仍在, 只是从「模块印不印」变成「AI 写不写」）。
   describe('你要补写: 称号 与 副本经历', () => {
     it('点明要写哪两条路径, 并给出 MVU 命令的写法', () => {
@@ -286,11 +289,9 @@ describe('buildSettlementEnterPrompt', () => {
       expect(p).toContain(`契约者.副本经历.${快照.副本名称}`);
       expect(p).toContain('_.set');
       expect(p).toContain('<UpdateVariable>');
-      // 副本经历的字段名与写入清单/面板同口径（评价等级 + 简要说明）
-      expect(p).toContain('"评价等级"');
-      expect(p).toContain('"简要说明"');
-      // 副本名必须逐字用变量里的那一个（否则会写出第二条不同的经历键）
-      expect(p).toContain(`副本名**逐字**用「${快照.副本名称}」`);
+      expect(p).toContain('保留原键和“评价等级”');
+      expect(p).toContain(`契约者.副本经历.${快照.副本名称}.简要说明`);
+      expect(p).toContain('不得覆盖其他同名副本');
     });
 
     it('把「这两项要你写」讲成死命令的**唯一**例外（否则与「一个字段都别改」自相矛盾）', () => {

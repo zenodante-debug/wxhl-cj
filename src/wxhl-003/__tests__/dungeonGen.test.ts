@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BuildRoll, RollRecord } from '../dice';
-import { buildDungeonPrompt, buildEnemyPrompt, buildEnterPrompt } from '../dungeonGen';
+import { buildDungeonPrompt, buildFreeTextPrompt, buildEnemyPrompt, buildEnterPrompt } from '../dungeonGen';
 import { 敌人锚定 } from '../crTable';
 
 /** 测试通用锚定: 一阶 Lv.11 @ CR 4.5 → 保底 11 / 偏移 +4 / 封顶 20 */
@@ -29,6 +29,36 @@ const records: RollRecord[] = [
   { 标签: '核心特色标签', 表达式: '1d50', 骰值: 7, 映射: '规则怪谈/怪异模因' },
   { 标签: '主线·UP', 表达式: '1d100+250', 骰值: 92, 映射: '342' },
 ];
+
+describe('职业支线与新手主线保护', () => {
+  const generate = (职业名: string, 新手 = false, 晋升试炼 = false) => {
+    const args = [{ ...build, 是新手副本: 新手 }, records, '', '', '', '一阶', 1, ''] as const;
+    const extra = { 职业名, 晋升试炼 };
+    return [
+      buildDungeonPrompt(...args, undefined, undefined, extra),
+      buildFreeTextPrompt('设定', ...args, extra),
+    ];
+  };
+  it.each(['', '   ', ' 无 '])('职业名为「%s」时不加职业支线，常规场无新手限制', job => {
+    for (const p of generate(job)) {
+      expect(p).not.toContain('自然嵌入 1 条职业专属支线');
+      expect(p).not.toContain('防具上限 ≤ 2 件');
+    }
+  });
+  it('职业专属支线自然占用既有名额，晋升试炼保留第 3 条', () => {
+    for (const p of generate(' 铁卫 ', true, true)) {
+      expect(p).toContain('既有 3 条支线中自然嵌入 1 条职业专属支线');
+      expect(p).toContain('第 1 或第 2 条');
+      expect(p).toContain('本职【铁卫】');
+      expect(p).toContain('50~100 PEXP');
+      expect(p).toContain('主线 BOSS 防具上限 ≤ 2 件，防御与闪避均按精英级封顶');
+    }
+    for (const p of generate('铁卫')) {
+      expect(p).toContain('本职【铁卫】');
+      expect(p).not.toContain('第 3 条留给晋升试炼');
+    }
+  });
+});
 
 describe('buildDungeonPrompt', () => {
   const p = buildDungeonPrompt(build, records, '契约者: 刘林\n等级: Lv.11', '世界书内容', '人榜候选…', '二阶', 11, '危机四伏');
@@ -82,10 +112,13 @@ describe('buildDungeonPrompt', () => {
     expect(p5).not.toContain('生机评估: 【九死一生】');
   });
 
-  it('把固有角色锚定规则与队伍最高等级写进 prompt', () => {
+  it('把固有角色锚定规则与玩家进本等级写进 prompt', () => {
     const p3 = buildDungeonPrompt(build, records, '契约者: 刘林', '世界书内容', '人榜候选…', '三阶', 47, '九死一生');
     expect(p3).toContain('固有角色锚定与战力表现');
-    expect(p3).toContain('队伍最高等级】Lv.47');
+    expect(p3).toContain('玩家进本等级】Lv.47');
+    expect(p3).toContain('严格低于玩家进本等级');
+    expect(p3).toContain('相等不升维');
+    expect(p3).not.toContain('队伍最高等级');
     expect(p3).toContain('本次副本剧情实际牵涉到');
     expect(p3).toContain('不要一律挑该世界观');
     expect(p3).toContain('不代表该档就该是这些名角色');
@@ -306,5 +339,20 @@ describe('buildEnemyPrompt', () => {
     expect(p).toContain('属性自定义加成');
     // 把失败模式点死: AI 若在 JSON 前后追一份面板, extractJSON 会解析失败
     expect(p).toContain('在 JSON 前后输出任何 <enemy> 面板或状态卡');
+    expect(p).toContain('常驻真实防御额外加成');
+  });
+
+  it('成长锚定带连胜偏移与 S49 C1 新手标记时写进 prompt', () => {
+    const p = buildEnemyPrompt(build, '契约者: 刘林', '', {
+      ...锚定,
+      连胜: 2,
+      连胜偏移: 1,
+      新手: true,
+      增幅: 10,
+    });
+    expect(p).toContain('连胜偏移 = +1');
+    expect(p).toContain('CR 裸值增幅 = +10%');
+    expect(p).toContain('新手副本减负保护');
+    expect(p).toContain('主线 BOSS 防具上限 ≤ 2 件，防御与闪避均按精英级封顶');
   });
 });

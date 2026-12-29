@@ -29,18 +29,18 @@ function bagWith蓝图的(): Bag {
 }
 
 describe('blueprintPrice · 图纸定价（成品一阶中值×2×阶位系数）', () => {
-  it('金三阶武器 = 10800', () => {
-    expect(blueprintPrice('装备', '武器', 3, '金色')).toBe(10800);
+  it('金三阶武器 = 40500', () => {
+    expect(blueprintPrice('装备', '武器', 3, '金色')).toBe(40500);
   });
-  it('金三阶防具 = 7650；金三阶饰品 = 9000', () => {
-    expect(blueprintPrice('装备', '防具', 3, '金色')).toBe(7650);
-    expect(blueprintPrice('装备', '饰品', 3, '金色')).toBe(9000);
+  it('金三阶防具 = 27000；金三阶饰品 = 33300', () => {
+    expect(blueprintPrice('装备', '防具', 3, '金色')).toBe(27000);
+    expect(blueprintPrice('装备', '饰品', 3, '金色')).toBe(33300);
   });
-  it('紫三阶武器 = 40500', () => {
-    expect(blueprintPrice('装备', '武器', 3, '紫色')).toBe(40500);
+  it('紫三阶武器 = 162000', () => {
+    expect(blueprintPrice('装备', '武器', 3, '紫色')).toBe(162000);
   });
-  it('金一阶武器 = 1200（对照 spec 表）', () => {
-    expect(blueprintPrice('装备', '武器', 1, '金色')).toBe(1200);
+  it('金一阶武器 = 4500（对照 spec 表）', () => {
+    expect(blueprintPrice('装备', '武器', 1, '金色')).toBe(4500);
   });
   it('道具图纸 = 一阶单价×20×阶位系数', () => {
     expect(blueprintPrice('道具', '', 3, '金色', 40)).toBe(7200);
@@ -142,10 +142,12 @@ describe('blueprintPrice · 非法输入一律抛错（不得返回 0 价 / NaN 
 });
 
 describe('blueprintPrice × market BASE 交叉断言（防两表手抄漂移）', () => {
-  it('一阶价/2 === round(BASE 区间中值)，12 档全覆盖', () => {
+  it('一阶价/2 === round(BASE 区间中值)，15 档全覆盖', () => {
     for (const 子类 of ['武器', '防具', '饰品'] as const) {
-      for (const 品质 of ['白色', '蓝色', '金色', '紫色'] as const) {
-        const [下限, 上限] = BASE[子类][品质];
+      for (const 品质 of ['白色', '绿色', '蓝色', '金色', '紫色'] as const) {
+        const range = (BASE[子类] as Record<string, [number, number]>)[品质];
+        expect(range, 子类 + 品质).toBeDefined();
+        const [下限, 上限] = range;
         // 防具白色 (15+40)/2=27.5 → 上取整 28
         const 中值 = Math.round((下限 + 上限) / 2);
         expect(blueprintPrice('装备', 子类, 1, 品质)).toBe(中值 * 2);

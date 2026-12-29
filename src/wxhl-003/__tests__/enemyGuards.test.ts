@@ -8,7 +8,9 @@ import {
   normalizeEnemyEquipment,
   planEmptySlotRepair,
   prepareEnemyResponse,
+  计算成长裸值,
 } from '../enemyRules';
+import { 成长定级 } from '../crTable';
 
 // 空槽的标准形状（与主卡 装备槽Schema 的 prefault 值一致）
 const 空槽 = () => ({
@@ -22,23 +24,22 @@ const 槽序 = ['头部', '躯干', '手部', '下装', '饰品', '主武器', '
 /** 七槽全空装备 */
 const 空装备 = () => Object.fromEntries(槽序.map(s => [s, 空槽()]));
 
-/** 预算：30 + 等级 + 类型系数×13×(阶位+1)²（阶位 0 基） */
-const 预算 = (类型: '杂兵' | '精英' | 'BOSS', 阶位: 0 | 1 | 2 | 3 | 4, 等级: number) =>
-  30 + 等级 + ({ 杂兵: 0.6, 精英: 0.9, BOSS: 1.2 }[类型] * 13 * (阶位 + 1) ** 2);
-
-/** 造一个只含裸基础属性的敌人（四维总和恰好落在预算范围内） */
-function 造敌人(类型: '杂兵' | '精英' | 'BOSS' = '杂兵', 阶位 = '一阶', 等级 = 5) {
-  const 阶位表 = ['一阶', '二阶', '三阶', '四阶', '五阶'];
-  const 总 = Math.floor(预算(类型, 阶位表.indexOf(阶位) as 0 | 1 | 2 | 3 | 4, 等级));
-  const STR = Math.floor(总 * 0.35);
-  const AGI = Math.floor(总 * 0.15);
-  const CON = Math.floor(总 * 0.3);
+/** 造一个按 05 成长公式生成裸基础属性的敌人 */
+function 造敌人(
+  类型: '杂兵' | '精英' | 'BOSS' = '杂兵',
+  阶位 = '一阶',
+  等级 = 5,
+  构筑 = 'STR_CON 重装堡垒',
+  增幅 = 0,
+) {
+  const 属性基础 = 计算成长裸值(类型, 等级, 构筑, 增幅) ?? { STR: 10, AGI: 5, CON: 8, PER: 5 };
   return {
     名称: '测试' + 类型,
     类型,
+    构筑,
     等级,
     阶位,
-    属性基础: { STR, AGI, CON, PER: 总 - STR - AGI - CON },
+    属性基础,
     属性自定义加成: { STR: 0, AGI: 0, CON: 0, PER: 0 },
     装备: 空装备(),
   };
@@ -135,20 +136,16 @@ describe('normalizeEnemyEquipment（生成阶段的七槽归一）', () => {
   });
 });
 
-describe('assertRawAttributes（裸基础属性写入前校验）', () => {
-  it('合法裸值通过，且对象不被改写（不偷偷重分配四维）', () => {
-    const 敌 = 造敌人('杂兵', '一阶', 5);
+describe('assertRawAttributes（05 裸基础属性写入前校验）', () => {
+  it('合法 05 裸值通过（含 CR 增幅档），且对象不被改写', () => {
+    const 敌 = 造敌人('杂兵', '一阶', 5, 'STR_CON 重装堡垒', 0);
     const 快照 = JSON.parse(JSON.stringify(敌));
     expect(() => assertRawAttributes(敌)).not.toThrow();
     expect(敌).toEqual(快照);
-  });
-
-  it('预算的 floor 与 ceil 两端都接受', () => {
-    for (const 类型 of ['杂兵', '精英', 'BOSS'] as const) {
-      const 敌 = 造敌人(类型, '二阶', 30);
-      expect(() => assertRawAttributes(敌)).not.toThrow(); // floor 端
-      const 加一 = { ...敌, 属性基础: { ...敌.属性基础, PER: 敌.属性基础.PER + 1 } };
-      expect(() => assertRawAttributes(加一)).not.toThrow(); // ceil 端
+    for (const 增幅 of [0, 10, 20, 25, 30]) {
+      const 增幅敌 = 造敌人('BOSS', '二阶', 30, 'AGI_AGI 神速暗影', 增幅);
+      expect(() => assertRawAttributes(增幅敌)).not.toThrow();
+      expect(() => assertRawAttributes(增幅敌, 增幅)).not.toThrow();
     }
   });
 
@@ -156,14 +153,19 @@ describe('assertRawAttributes（裸基础属性写入前校验）', () => {
     const 敌 = 造敌人('杂兵', '一阶', 5);
     const 快照 = JSON.parse(JSON.stringify(敌));
     敌.属性基础.STR += 10;
-    expect(() => assertRawAttributes(敌)).toThrow(/裸值预算/);
+    expect(() => assertRawAttributes(敌)).toThrow(/05 等级成长公式期望/);
     expect(敌.属性基础.STR).toBe(快照.属性基础.STR + 10); // 不猜测扣减
   });
 
   it('把修正值（×(阶位系数)）当作基础四维 → 拦截', () => {
     const 敌 = 造敌人('精英', '三阶', 50);
     for (const k of ['STR', 'AGI', 'CON', 'PER'] as const) 敌.属性基础[k] = (敌.属性基础[k] - 5) * 4;
-    expect(() => assertRawAttributes(敌)).toThrow(/裸值预算/);
+    expect(() => assertRawAttributes(敌)).toThrow(/05 等级成长公式期望/);
+  });
+
+  it('缺少构筑主副属性配对 → 拦截', () => {
+    const 敌 = { ...造敌人('杂兵', '一阶', 5), 构筑: '狂暴冲锋' };
+    expect(() => assertRawAttributes(敌)).toThrow(/主副属性配对/);
   });
 
   it('夹带前端计算字段 → 逐个明确拒绝', () => {
@@ -228,6 +230,19 @@ describe('prepareEnemyResponse（敌人生成结果预检）', () => {
     const 第二只: any = 造敌人();
     第二只.装备.头部 = { ...空槽(), 装备防御: 5 };
     expect(() => prepareEnemyResponse({ 敌人: [造敌人(), 第二只, 造敌人()] })).toThrow(/名称为“无”/);
+  });
+
+  it('传入 成长定级 计划时：自动锁定等级、阶位与 05 成长裸值', () => {
+    const 计划 = 成长定级(null, { 等级: 20, 阶位: '一阶', CR: 4.5 }, []);
+    const 杂 = { ...造敌人('杂兵', '一阶', 1), 属性基础: { STR: 99, AGI: 99, CON: 99, PER: 99 } };
+    const 精 = { ...造敌人('精英', '一阶', 1), 构筑: 'AGI_STR 游击猎手' };
+    const 王 = { ...造敌人('BOSS', '一阶', 1), 构筑: 'PER_PER 奥源主宰' };
+    const 结果 = prepareEnemyResponse({ 敌人: [杂, 精, 王] }, 计划) as any;
+    expect(结果.敌人[0].等级).toBe(计划.杂兵);
+    expect(结果.敌人[0].属性基础).toEqual(计算成长裸值('杂兵', 计划.杂兵, 杂.构筑, 计划.增幅));
+    expect(结果.敌人[2].等级).toBe(计划.BOSS);
+    expect(结果.敌人[2].阶位).toBe('一阶');
+    expect(结果.敌人[2].属性基础).toEqual(计算成长裸值('BOSS', 计划.BOSS, 王.构筑, 计划.增幅));
   });
 });
 
@@ -299,10 +314,11 @@ describe('store 接线（两条写入入口都过裸值校验）', () => {
     expect(生成段.slice(0, 生成段.indexOf('const parsed'))).toContain('EnemyGenRequestSchema');
   });
 
-  it('generateEnemies 与 writeEnemies 都调用 assertRawAttributes', () => {
+  it('generateEnemies 与 writeEnemies 都走 05 校验与世界敌意写入', () => {
     const 源码 = readFileSync(resolve(__dirname, '../store.ts'), 'utf8');
-    expect(源码).toContain('prepareEnemyResponse(extractJSON(raw))'); // 生成入口
+    expect(源码).toContain('prepareEnemyResponse(extractJSON(raw), 成长锚定)'); // 生成入口
     const 写入段 = 源码.slice(源码.indexOf('async function writeEnemies'));
     expect(写入段).toContain('assertRawAttributes(slot.数据)'); // 批量写入入口
+    expect(写入段).toContain('应用世界敌意到敌人变量');
   });
 });

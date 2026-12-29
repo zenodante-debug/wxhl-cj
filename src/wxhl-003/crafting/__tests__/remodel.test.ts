@@ -119,7 +119,7 @@ describe('remodelWasRewritten', () => {
 });
 
 describe('remodelMaterials / remodelAllocate', () => {
-  const codex = { 草药: { 类别: '草药', 品质: '白色', 阶位: 1 } };
+  const codex = { 草药: { 类别: '草药', 品质: '白色', 阶位: 1 } } as const;
   it('只列同品质、非图纸、非装备的材料', () => {
     const mats = remodelMaterials(玩家(), codex, '蓝色', ['背包', '铁剑']);
     expect(mats).toEqual([{ 物品名: '铜矿石', 数量: 3 }, { 物品名: '破布', 数量: 1 }]);

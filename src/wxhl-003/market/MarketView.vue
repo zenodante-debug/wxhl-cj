@@ -1,5 +1,6 @@
 <template>
-  <div class="mkt-page">
+  <GeneratedMarket v-if="designer" initial="装备" start-custom @back="leaveDesigner" />
+  <div v-else class="mkt-page">
     <div class="mkt-header">
       <button class="hdr-btn" @click="emit('close')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -27,6 +28,7 @@
       <button v-for="t in TABS" :key="t.key" class="mkt-tab" :class="{ active: tab === t.key }" @click="tab = t.key">
         {{ t.label }}
       </button>
+      <button class="mkt-tab mkt-design" title="前往高级市场定制装备与技能" @click="designer = true">AI 定制 ↗</button>
     </div>
 
     <div v-if="store.lastError" class="mkt-error">{{ store.lastError }}</div>
@@ -336,8 +338,10 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import GeneratedMarket from '../map/MarketView.vue';
 import { getClientId, type Listing } from './api';
 import {
+  QUALITY_OPTIONS,
   checkPrice,
   classify,
   parseQuality,
@@ -353,6 +357,11 @@ import { BROWSE_PAGE_SIZE, filterListings } from './browseQuery';
 
 const emit = defineEmits<{ close: [] }>();
 const store = useMarketStore();
+const designer = ref(false);
+function leaveDesigner() {
+  designer.value=false;
+  void store.refresh();
+}
 
 const TABS = [
   { key: 'browse', label: '逛市场' },
@@ -362,17 +371,20 @@ const TABS = [
 const tab = ref<(typeof TABS)[number]['key']>('browse');
 const myClient = getClientId();
 
-// 银色 2026-09-23 起可售卖（基准价 = 紫装 × 10）
-const QUALITY_OPTIONS = ['白色', '蓝色', '金色', '紫色', '银色'] as const;
 const TIER_OPTIONS = ['一阶', '二阶', '三阶', '四阶', '五阶', '超脱阶'] as const;
 
 // ============ 逛市场 ============
 const FILTERS = [
   { key: 'all', label: '全部品质' },
+  { key: '白色', label: '白' },
+  { key: '绿色', label: '绿' },
+  { key: '红封', label: '红封' },
   { key: '蓝色', label: '蓝' },
   { key: '金色', label: '金' },
   { key: '紫色', label: '紫' },
   { key: '银色', label: '银' },
+  { key: '红解', label: '红解' },
+  { key: '黑色', label: '黑' },
 ] as const;
 const filter = ref<(typeof FILTERS)[number]['key']>('all');
 
@@ -495,7 +507,9 @@ const sellRows = computed(() =>
       const snap = { ...r.item, 名称: r.name, 数量: sel.qty, 品质: sel.quality, 阶位: sel.tier };
       const priceNum = Number(sel.price);
       const priceValid = sel.price !== '' && Number.isFinite(priceNum) && priceNum >= 0;
-      const equipCheck = r.kind === 'equip' && r.auto.kind === 'equip' ? validateEquip(snap, r.auto, tierIndexOfItem({ 阶位: sel.tier }, store.playerTier) ?? 0) : null;
+      const selQ = parseQuality(sel.quality);
+      const equipCls = r.auto.kind === 'equip' ? { ...r.auto, quality: selQ?.quality ?? r.auto.quality } : null;
+      const equipCheck = r.kind === 'equip' && equipCls ? validateEquip(snap, equipCls, tierIndexOfItem({ 阶位: sel.tier }, store.playerTier) ?? 0) : null;
       return {
         name: r.name,
         item: r.item,
@@ -600,6 +614,10 @@ function qualityLabel(item: MarketItemSnapshot): string {
 
 function qualityColor(item: MarketItemSnapshot): string {
   switch (parseQuality(item.品质)?.quality) {
+    case '绿色':
+      return '#52c47c';
+    case '红封':
+      return '#c96a5b';
     case '蓝色':
       return '#4a9eff';
     case '金色':
@@ -608,6 +626,10 @@ function qualityColor(item: MarketItemSnapshot): string {
       return '#a55eea';
     case '银色':
       return '#c0c8d8';
+    case '红解':
+      return '#e84855';
+    case '黑色':
+      return '#9aa4b2';
     default:
       return 'var(--chalk-d, #9c8f80)';
   }
@@ -751,6 +773,10 @@ watch(
   }
 }
 
+.mkt-design {
+  color: var(--amber, #d8b36a);
+  border-color: #b08a4f55;
+}
 .mkt-error {
   margin: 4px 10px;
   padding: 6px 10px;

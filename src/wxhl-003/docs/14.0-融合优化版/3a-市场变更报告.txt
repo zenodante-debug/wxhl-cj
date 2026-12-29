@@ -1,0 +1,16 @@
+小手机14.0-融合优化版 ｜ 第三期（3A）自由市场、Worker 与交易所同步变更报告
+
+一、交付结论
+• 已按 13.1-融合优化版.json（UID 45 / UID 104 / UID 377667 / UID 377745）1:1 同步自由市场前端（src/wxhl-003/market/）、Cloudflare Worker（cloudflare/wxhl-market/）及回廊交易所清算单测（src/wxhl-cg/__tests__/bankruptcy.test.ts）。
+• Codex 在完成 priceTable.ts 后额度耗尽，剩余文件同步、测试修复、冒烟验证、生产打包与基线复核由 Claude 接力完成。
+• 验证结果：npx vitest run 224/224 文件、3233/3233 测试全绿；node cloudflare/wxhl-market/smoke.mjs 86/86 全绿；WXHL_PHONE_ONLY=1 npm run build 与 node --check dist/wxhl-003/index.js 通过。
+
+二、核心变更清单
+• 九品质体系：白色 | 绿色 | 红封 | 蓝色 | 金色 | 紫色 | 银色 | 红解 | 黑色（含 灰色封印(...) 及 红封/红解/红色 归一化）；白装仍禁上架，绿/红封/蓝/金/紫/银/红解/黑 均可上架。
+• 价格表（UID 377667）：前端 priceTable.ts 与 Worker worker.js 1:1 同步 BASE 表；按方案 A 将银色基价对齐紫色（移除旧版 10× 紫价）；超脱阶位放开价格上限。
+• 装备规则（UID 377745 / UID 104）：前端 equipRules.ts、fee.ts 与 Worker worker.js 1:1 同步九品质 + 超脱列 BONUS 表；护甲一阶上限 armorMaxT1 标准 20 / 黑色 30；效果条目上限 maxEffectsOf 按品质分档（白/绿/红封 2，蓝 3，金 4，紫/银/红解/黑/灰 5）；DICE_FACES 新增 d50 且允许科技枪械固定面板 0/'0'；强词条（必中|无敌|锁血|即死|无限）四阶起对紫/银/红解/黑/灰放行。
+• 审核提示与界面：更新 aiReview.ts、browseQuery.ts、MarketView.vue（九品质筛选器、品质配色与实时校验）。
+• 交易所与测试：同步更新 priceTable/equipRules/fee/browseQuery/worker/buy/smoke/bankruptcy 全部测试与冒烟脚本。
+
+三、上线部署顺序
+• 必须先部署 cloudflare/wxhl-market/worker.js 到 Cloudflare，再启用新版小手机前端，避免前后端九品质/价格口径短暂不一致。

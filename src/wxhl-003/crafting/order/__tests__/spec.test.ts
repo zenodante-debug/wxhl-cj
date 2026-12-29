@@ -13,6 +13,12 @@ describe('需求单 schema', () => {
   it('阶位接受字符串数字（AI/表单可能传字符串）', () => {
     expect(需求单Schema.parse({ 名称: 'x', 成品类型: '道具', 阶位: '3' }).阶位).toBe(3);
   });
+  it.each(['蓝色', '金色', '紫色'])('可要求%s成品', 品质 => {
+    expect(需求单Schema.parse({ 名称: 'x', 成品类型: '道具', 品质 }).品质).toBe(品质);
+  });
+  it.each(['白色', '绿色', '银色'])('不可指定%s', 品质 => {
+    expect(需求单Schema.safeParse({ 名称: 'x', 成品类型: '装备', 品质 }).success).toBe(false);
+  });
   it('成品类型非法 → 抛错', () => {
     expect(() => 需求单Schema.parse({ 名称: 'x', 成品类型: '法宝' })).toThrow();
   });

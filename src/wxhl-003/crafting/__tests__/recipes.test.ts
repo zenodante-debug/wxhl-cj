@@ -35,12 +35,12 @@ describe('内置配方合法性', () => {
     expect(new Set(TEMPLATE_RECIPES.map(r => r.行业))).toEqual(new Set(['锻造', '裁缝']));
     expect(new Set(STANDARD_GOODS_RECIPES.map(r => r.行业))).toEqual(new Set(['炼金', '工程', '烹饪']));
   });
-  it('v1 只有白/蓝品质，且无银色', () => {
+  it('基础配方只有白/绿品质，且无银色', () => {
     for (const r of [...TEMPLATE_RECIPES, ...STANDARD_GOODS_RECIPES]) {
-      expect(['白色', '蓝色']).toContain(r.品质);
+      expect(['白色', '绿色']).toContain(r.品质);
     }
   });
-  it('蓝色配方要求基础技能 Lv.3，白色 Lv.1', () => {
+  it('绿色配方要求基础技能 Lv.3，白色 Lv.1', () => {
     for (const r of [...TEMPLATE_RECIPES, ...STANDARD_GOODS_RECIPES]) {
       expect(r.技能要求.分类).toBe('基础');
       expect(r.技能要求.等级).toBe(r.品质 === '白色' ? 1 : 3);

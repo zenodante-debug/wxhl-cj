@@ -5,7 +5,7 @@ export const 需求单Schema = z.object({
   名称: z.string(),
   成品类型: z.enum(['装备', '道具']),
   装备子类: z.enum(['武器', '防具', '饰品']).or(z.literal('')).prefault(''),
-  品质: z.enum(['金色', '紫色']).or(z.literal('')).prefault(''), // 空 = 不限
+  品质: z.enum(['蓝色', '金色', '紫色']).or(z.literal('')).prefault(''), // 空 = 不限
   阶位: z.coerce.number().prefault(0), // 0 = 不限
   效果要求: z.string().prefault(''),
   说明: z.string().prefault(''),
