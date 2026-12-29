@@ -1,3 +1,5 @@
+import { gradeAllowance } from './sixGrades.js';
+
 // 无限回廊 · 自由市场 Worker（存储层：Cloudflare D1）
 // 部署: 见同目录 README.md。绑定: D1 数据库，变量名 MARKET_DB。
 //
@@ -11,12 +13,12 @@
 //       服务器无法校验卖家是否真有此物, 熟人小圈子以信义为本——但价格与装备规则由本 Worker 硬校验。
 // 防伪装: 服务器不信任客户端的 kind 字段, 一律按物品快照自行分类定价
 //         (品质可定价 + 类型可判分类 → 装备; 带装备字段却定不了价 → 拒绝; 其余 → 道具)。
-// 定价: 参考价 = 一阶基准价 × 阶位²(×1/×4/×9/×16/×25);
-//       装备区间 = [基准下限, 基准上限×溢价](蓝×1.0/金×1.5/紫×2.0); 白装/银装拒绝上架;
-//       道具区间 = [5, 3000] × 阶位²; 单价 × 数量 = 成交总价。
-// 规则: 世界书<装备效果强度限制>+<装备与消耗品系统>——效果≤2条(破限器上限3, >3拒)、
-//       主/副属性加成按基准表、防闪软上限、骰面格式 d4~d40、
-//       必中/无敌/锁血/即死/无限 仅四阶以上紫银可出现。
+// 定价: 参考价 = 一阶基准价 × 阶位²(×1/×4/×9/×16/×25；超脱×500);
+//       允许区间 = [参考价下限×50%, 参考价上限×200%]（超脱不设上限）; 仅白装拒绝上架;
+//       道具按所填品质查武器基准; 单价 × 数量 = 成交总价。
+// 规则: 世界书 UID 104 / UID 377745 / UID 377667——效果初始≤2条，破限上限 白绿红封2 / 蓝3 / 金4 / 紫银红解黑灰5、
+//       主/副属性加成按基准表、防闪软上限（常规 20 / 黑 30 × 修正系数 + 容差）、骰面格式 d4~d50 及科技枪械 0、
+//       必中/无敌/锁血/即死/无限 仅四阶以上紫/银/红解/黑/灰可出现。
 //       灰色封印(原品质) 解包按原品质定价。
 // 注意: 本文件与 src/wxhl-003/market/{priceTable,equipRules}.ts 是同一套规则, 改动须两边同步。
 //       国内直连 workers.dev 不通, 绑定自定义域名 market.657868.xyz。
@@ -25,15 +27,43 @@
 //   /rank/submit · /rank/top · /rank/admin/{list,delete,purge,clear}
 //   它自带 ensureRankSchema, 不经过市场那套建表 —— 两边互不波及。
 
-// ———— 价格表 [下限, 上限]（经济系统·恒定物价体系） ————
-// 银色 2026-09-23 放开售卖准入：**基准价 = 同表紫色 × 10**（银装数值仍等同紫装，
-// 但作为副本唯一剧情物品按溢价一档定价）。与 src/wxhl-003/market/priceTable.ts 必须同步。
+// ———— UID 377667 一阶基准价 [下限, 上限]（紫/银/红解同档；黑 = 紫×1.1~1.3） ————
+// 与 src/wxhl-003/market/priceTable.ts 必须同步。
 const BASE = {
-  武器: { 白色: [30, 60], 蓝色: [100, 200], 金色: [400, 800], 紫色: [1500, 3000], 银色: [15000, 30000] },
-  防具: { 白色: [15, 40], 蓝色: [50, 150], 金色: [250, 600], 紫色: [1000, 2000], 银色: [10000, 20000] },
-  饰品: { 白色: [20, 40], 蓝色: [60, 150], 金色: [300, 700], 紫色: [1200, 2500], 银色: [12000, 25000] },
+  武器: {
+    白色: [30, 60],
+    绿色: [100, 200],
+    红封: [300, 500],
+    蓝色: [400, 800],
+    金色: [1500, 3000],
+    紫色: [6000, 12000],
+    银色: [6000, 12000],
+    红解: [6000, 12000],
+    黑色: [6600, 15600],
+  },
+  防具: {
+    白色: [15, 40],
+    绿色: [50, 150],
+    红封: [200, 400],
+    蓝色: [250, 600],
+    金色: [1000, 2000],
+    紫色: [4000, 8000],
+    银色: [4000, 8000],
+    红解: [4000, 8000],
+    黑色: [4400, 10400],
+  },
+  饰品: {
+    白色: [20, 40],
+    绿色: [60, 150],
+    红封: [250, 450],
+    蓝色: [300, 700],
+    金色: [1200, 2500],
+    紫色: [5000, 10000],
+    银色: [5000, 10000],
+    红解: [5000, 10000],
+    黑色: [5500, 13000],
+  },
 };
-// 注：原 PREMIUM（品质溢价表）自 2026-09-23 起作废，已删除。
 // 允许挂单区间（2026-09-23 用户定稿）：参考价 = 基准价 × 阶位²（系统一）
 //   最低 = 参考价下限 × 50%，最高 = 参考价上限 × 200%（原品质溢价表作废）
 const PRICE_FLOOR_RATE = 0.5;
@@ -41,16 +71,64 @@ const PRICE_CEIL_RATE = 2;
 // 道具按所填品质查武器基准（与前端 GOODS_BASE_CATEGORY 一致）
 const GOODS_BASE_CATEGORY = '武器';
 
-// ———— 装备规则基准（世界书<装备与消耗品系统>主属性加成最高值表；含超脱档 = 五阶×1.2 取整） ————
+// ———— UID 377745 主属性加成最高值表（含超脱档 = 五阶×1.2 四舍五入） ————
 const BONUS = {
-  武器: { 白色: [1, 1, 2, 4, 6, 7], 蓝色: [1, 2, 4, 6, 9, 11], 金色: [2, 3, 5, 9, 12, 14], 紫色: [3, 5, 8, 13, 18, 22], 银色: [3, 5, 8, 13, 18, 22] },
-  防具: { 白色: [0, 1, 1, 2, 3, 4], 蓝色: [0, 1, 2, 3, 5, 6], 金色: [1, 2, 3, 4, 6, 7], 紫色: [2, 3, 4, 7, 10, 12], 银色: [2, 3, 4, 7, 10, 12] },
-  饰品: { 白色: [0, 1, 1, 2, 3, 4], 蓝色: [0, 1, 2, 3, 5, 6], 金色: [1, 2, 3, 5, 7, 8], 紫色: [1, 3, 5, 8, 11, 14], 银色: [1, 3, 5, 8, 11, 14] },
+  武器: {
+    白色: [1, 1, 2, 4, 6, 7],
+    绿色: [1, 2, 4, 6, 9, 11],
+    红封: [1, 2, 4, 6, 9, 11],
+    蓝色: [2, 3, 5, 9, 12, 14],
+    金色: [3, 5, 8, 13, 18, 22],
+    紫色: [4, 7, 11, 17, 24, 29],
+    银色: [4, 7, 11, 17, 24, 29],
+    红解: [4, 7, 11, 17, 24, 29],
+    黑色: [6, 11, 17, 26, 36, 43],
+  },
+  防具: {
+    白色: [0, 1, 1, 2, 3, 4],
+    绿色: [0, 1, 2, 3, 5, 6],
+    红封: [0, 1, 2, 3, 5, 6],
+    蓝色: [1, 2, 3, 4, 6, 7],
+    金色: [2, 3, 4, 7, 10, 12],
+    紫色: [3, 4, 6, 9, 14, 17],
+    银色: [3, 4, 6, 9, 14, 17],
+    红解: [3, 4, 6, 9, 14, 17],
+    黑色: [5, 6, 9, 14, 21, 25],
+  },
+  饰品: {
+    白色: [0, 1, 1, 2, 3, 4],
+    绿色: [0, 1, 2, 3, 5, 6],
+    红封: [0, 1, 2, 3, 5, 6],
+    蓝色: [1, 2, 3, 5, 7, 8],
+    金色: [1, 3, 5, 8, 11, 13],
+    紫色: [2, 4, 7, 11, 15, 18],
+    银色: [2, 4, 7, 11, 15, 18],
+    红解: [2, 4, 7, 11, 15, 18],
+    黑色: [3, 6, 11, 17, 23, 28],
+  },
 };
 const ARMOR_MULT = [1, 2, 4, 7, 11]; // 防具防/闪阶位倍率
-const ARMOR_MAX_T1 = 15;             // 一阶防/闪绝对值上限（紫银极重防御）
 const ARMOR_TOLERANCE = 6;
-const DICE_FACES = [4, 6, 8, 10, 12, 20, 40];
+function armorMaxT1(quality) {
+  return quality === '黑色' ? 30 : 20;
+}
+function maxEffectsOf(quality, gray = false) {
+  if (gray) return 5;
+  switch (quality) {
+    case '紫色':
+    case '银色':
+    case '红解':
+    case '黑色':
+      return 5;
+    case '金色':
+      return 4;
+    case '蓝色':
+      return 3;
+    default:
+      return 2;
+  }
+}
+const DICE_FACES = [4, 6, 8, 10, 12, 20, 40, 50];
 const DICE_RE = /^(\d*)d(\d+)$/i;
 const DICE_COUNT_MAX = 20;
 const STRONG_RE = /必中|无敌|锁血|即死|无限/;
@@ -86,21 +164,27 @@ function notNone(v) {
   return true;
 }
 
-// ———— 品质归一（含灰色封印解包） ————
+// ———— 品质归一（含灰色封印解包，与前端 priceTable.ts 一致） ————
+const QUALITY_MAP = {
+  白: '白色', 绿: '绿色', 蓝: '蓝色', 金: '金色', 紫: '紫色', 银: '银色', 黑: '黑色',
+  红封: '红封', 红色封印: '红封', 红封印: '红封',
+  红解: '红解', 红色解封: '红解', 红解封: '红解', 红色: '红解',
+};
 function parseQuality(raw) {
   if (typeof raw !== 'string') return null;
-  const s = raw.trim();
+  const s = raw.replace(/\s+/g, '');
   if (!s) return null;
-  const m = s.match(/[白蓝金紫银]/);
-  if (!m) return null;
-  const map = { 白: '白色', 蓝: '蓝色', 金: '金色', 紫: '紫色', 银: '银色' };
-  return { quality: map[m[0]], gray: /灰色封印|灰色/.test(s) };
+  const gray = s.includes('灰色');
+  const original = s.match(/灰色(?:封印)?[(（](.+)[)）]/)?.[1] ?? s;
+  const key = original.replace(/[()（）]/g, '').match(/红色?封印|红色?解封|红封|红解|红色|[白绿蓝金紫银黑]/)?.[0];
+  return key ? { quality: QUALITY_MAP[key], gray } : null;
 }
 
 // ———— 装备信号与类型分类（判定顺序同前端 priceTable.ts） ————
 function hasEquipMarkers(item) {
   return (
     notNone(item?.穿戴门槛) ||
+    item?.伤害骰 === 0 ||
     notNone(item?.伤害骰) ||
     notNone(item?.倍率) ||
     notNone(item?.装备防御) ||
@@ -117,7 +201,7 @@ const ARMOR_RE = /防具|头部|躯干|手部|下装|极轻|轻装|中装|重装
 function parseCategory(item) {
   const t = String(item?.类型 ?? '');
   if (WEAPON_RE.test(t)) return '武器';
-  if (notNone(item?.伤害骰)) return '武器';
+  if (item?.伤害骰 === 0 || notNone(item?.伤害骰)) return '武器';
   if (ACCESSORY_RE.test(t)) return '饰品';
   if (ARMOR_RE.test(t)) return '防具';
   if (notNone(item?.装备防御) || notNone(item?.装备闪避)) return '防具';
@@ -143,10 +227,10 @@ async function bannedRow(db, name) {
 }
 export function checkPrice(kind, item, sellerTier, price, opsKey, welfareKey) {
   const fail = (reason, min = 0, max = 0) => ({ ok: false, min, max, reason });
-  if (!Number.isFinite(Number(price)) || Number(price) < 0 || Number(price) > 10000000000)
+  const tier = String(item?.阶位 ?? '') || String(sellerTier ?? '一阶');
+  if (!Number.isFinite(Number(price)) || Number(price) < 0 || (!/超脱/.test(tier) && Number(price) > 10000000000))
     return fail('价格超出允许范围');
   const 运营 = Number(price) === 0 && !!welfareKey && opsKey === welfareKey;
-  const tier = String(item?.阶位 ?? '') || String(sellerTier ?? '一阶');
   const f = tierFactor(tier);
   if (!f) return fail('阶位无法识别');
 
@@ -154,7 +238,7 @@ export function checkPrice(kind, item, sellerTier, price, opsKey, welfareKey) {
     const qty = Number(item?.数量 ?? 1);
     if (!Number.isInteger(qty) || qty < 1 || qty > 999) return fail('数量须为 1~999 的整数');
     const q = parseQuality(item?.品质);
-    if (!q) return fail('道具需填写品质（白色/蓝色/金色/紫色/银色）——请在上架界面补全后再挂单');
+    if (!q) return fail('道具需填写品质（白色/绿色/红封/蓝色/金色/紫色/银色/红解/黑色）——请在上架界面补全后再挂单');
     const base = BASE[GOODS_BASE_CATEGORY][q.quality];
     const min = Math.floor(base[0] * f * PRICE_FLOOR_RATE);
     // 超脱阶不设价格上限（用户 2026-09-24 定稿）：只守下限
@@ -177,47 +261,51 @@ export function checkPrice(kind, item, sellerTier, price, opsKey, welfareKey) {
   return { ok: true, min: 运营 ? 0 : min, max, reason: '' };
 }
 
-// ———— 装备规则硬校验（世界书<装备效果强度限制>），返回拒绝原因或 null ————
+// ———— 装备规则硬校验（UID 104 / UID 377745），返回拒绝原因或 null ————
 // opDeclared = 挂单携带超模声明（真实阶位+费用）：数值超基准与强效果改为收费路径，跳过；
-//              结构类问题（效果>3条、骰面格式）仍无条件拒绝。
+//              结构类问题（效果条数超品质上限、骰面格式）仍无条件拒绝。
 // tierIdx >= 5（超脱）：已是最顶级，其上无阶可超，数值/强效果一律跳过（只查结构）。
-function validateHard(item, quality, category, tierIdx, opDeclared) {
+function validateHard(item, quality, category, tierIdx, opDeclared, gray = false) {
   const eff = item.效果 && typeof item.效果 === 'object' && !Array.isArray(item.效果)
     ? Object.keys(item.效果).length : 0;
-  if (eff > 3) return `效果条目数 ${eff} 条超出上限（铁律最多 2 条，破限器上限 3 条）`;
+  const maxEff = maxEffectsOf(quality, gray);
+  if (eff > maxEff) return `效果条目数 ${eff} 条超出上限（${gray ? '灰色' : quality}破限总上限 ${maxEff} 条）`;
 
   if (!opDeclared && tierIdx < 5) {
     const 强化加成 = category === '饰品' ? Math.max(0, num(item.强化等级)) : 0;
     const bench = (BONUS[category][quality] || [])[tierIdx] ?? 0;
-    const 主上限 = bench + 强化加成;
+    const allowance = gradeAllowance(item, quality, category);
+    const 主上限 = bench + 强化加成 + allowance.main;
     const 副上限 = Math.floor(bench * 0.5) + 强化加成;
     if (num(item.主属性加成) > 主上限)
-      return `主属性加成 ${num(item.主属性加成)} 超出该阶位最高值（${quality}${category}最高约 ${bench}${强化加成 > 0 ? `，强化+${强化加成}` : ''}）——该物品属超模物品，需支付超模上架费`;
+      return `主属性加成 ${num(item.主属性加成)} 超出该阶位最高值（${quality}${category}最高约 ${bench + allowance.main}${强化加成 > 0 ? `，强化+${强化加成}` : ''}）——该物品属超模物品，需支付超模上架费`;
     if (num(item.副属性加成) > 副上限)
       return `副属性加成 ${num(item.副属性加成)} 超出该阶位最高值（含强化上限 ${副上限}）——该物品属超模物品，需支付超模上架费`;
 
-    const 防闪上限 = ARMOR_MAX_T1 * (ARMOR_MULT[tierIdx] ?? 1) + ARMOR_TOLERANCE;
+    const cap = t1 => Math.max(armorMaxT1(quality), t1) * (ARMOR_MULT[tierIdx] ?? 1) + ARMOR_TOLERANCE;
+    const 防闪上限 = cap(allowance.defence);
+    const 闪避上限 = cap(allowance.dodge);
     if (Math.abs(num(item.装备防御)) > 防闪上限)
       return `装备防御 ${num(item.装备防御)} 超出该阶位合理范围（上限约 ${防闪上限}）——该物品属超模物品，需支付超模上架费`;
-    if (Math.abs(num(item.装备闪避)) > 防闪上限)
-      return `装备闪避 ${num(item.装备闪避)} 超出该阶位合理范围（上限约 ${防闪上限}）——该物品属超模物品，需支付超模上架费`;
+    if (Math.abs(num(item.装备闪避)) > 闪避上限)
+      return `装备闪避 ${num(item.装备闪避)} 超出该阶位合理范围（上限约 ${闪避上限}）——该物品属超模物品，需支付超模上架费`;
 
     let text = '';
     if (item.效果 && typeof item.效果 === 'object')
       text = Object.entries(item.效果).map(([k, v]) => k + String(v)).join('');
     else if (typeof item.效果 === 'string') text = item.效果;
     if (STRONG_RE.test(text)) {
-      const 四阶以上紫银 = tierIdx >= 3 && (quality === '紫色' || quality === '银色');
-      if (!四阶以上紫银) return '效果含必中/无敌/锁血/即死/无限类强力关键词——该物品属超模物品，需支付超模上架费';
+      const 四阶以上高品 = tierIdx >= 3 && (gray || quality === '紫色' || quality === '银色' || quality === '红解' || quality === '黑色');
+      if (!四阶以上高品) return '效果含必中/无敌/锁血/即死/无限类强力关键词——该物品属超模物品，需支付超模上架费';
     }
   }
 
   const dice = String(item.伤害骰 ?? '无').trim();
-  if (dice !== '' && dice !== '无') {
+  if (dice !== '' && dice !== '无' && dice !== '0') {
     const m = dice.match(DICE_RE);
-    if (!m) return `伤害骰「${dice}」格式非法（应为 Nd4/d6/d8/d10/d12/d20/d40，如 4d20）`;
+    if (!m) return `伤害骰「${dice}」格式非法（应为 Nd4/d6/d8/d10/d12/d20/d40/d50 或 0，如 4d20）`;
     const face = Number(m[2]);
-    if (!DICE_FACES.includes(face)) return `伤害骰「${dice}」骰面 d${face} 不在合法骰面内（只认 d4/d6/d8/d10/d12/d20/d40）`;
+    if (!DICE_FACES.includes(face)) return `伤害骰「${dice}」骰面 d${face} 不在合法骰面内（只认 d4/d6/d8/d10/d12/d20/d40/d50）`;
     const count = Number(m[1] || 1);
     if (count > DICE_COUNT_MAX) return `伤害骰「${dice}」骰数 ${count} 超出上限`;
   }
@@ -265,7 +353,7 @@ function validateListing(b, out, opsKey, welfareKey) {
     if (!chk.ok) return chk.reason;
     const idx = tierIdxOf(tier);
     if (idx === null) return '阶位无法识别';
-    const hard = validateHard(b.item, q.quality, category, idx, op.declared);
+    const hard = validateHard(b.item, q.quality, category, idx, op.declared, q.gray);
     if (hard) return hard;
     out.category = category;
     out.tier_idx = idx;

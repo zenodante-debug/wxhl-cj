@@ -13,7 +13,7 @@ const post = (p, b) =>
   new Request('https://t.local' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
 const get = p => new Request('https://t.local' + p);
 
-/** 真实存档：夜翼披风（蓝·防具·一阶 → 参考[50,150] → 允许[25,300]） */
+/** 真实存档：夜翼披风（蓝·防具·一阶 → 参考[250,600] → 允许[125,1200]） */
 const 披风 = {
   client: 'c1', seller: '测试甲', tier: '一阶', kind: 'equip',
   item: {
@@ -23,45 +23,50 @@ const 披风 = {
     效果: { 夜幕隐匿: '微光环境下潜行判定+2。', 滞空滑翔: '坠落伤害减半。' },
     描述: '血族羽翼披肩', 数量: 1,
   },
-  qty: 1, price: 100,
+  qty: 1, price: 300,
 };
 
-describe('checkPrice · 与前端同规则', () => {
-  it('蓝武二阶：参考[400,800] → 允许[200,1600]', () => {
+describe('checkPrice · 与前端同规则（UID 377667）', () => {
+  it('蓝武二阶：参考[1600,3200] → 允许[800,6400]', () => {
     const w = { 品质: '蓝色', 类型: '武器', 阶位: '二阶' };
-    expect(checkPrice('equip', w, '一阶', 200).ok).toBe(true);
-    expect(checkPrice('equip', w, '一阶', 1600).ok).toBe(true);
-    expect(checkPrice('equip', w, '一阶', 199).ok).toBe(false);
-    expect(checkPrice('equip', w, '一阶', 1601).ok).toBe(false);
+    expect(checkPrice('equip', w, '一阶', 800).ok).toBe(true);
+    expect(checkPrice('equip', w, '一阶', 6400).ok).toBe(true);
+    expect(checkPrice('equip', w, '一阶', 799).ok).toBe(false);
+    expect(checkPrice('equip', w, '一阶', 6401).ok).toBe(false);
   });
-  it('白装拒绝（回廊不收录）', () => {
+  it('白装拒绝（回廊不收录）；绿/红封/红解/黑装放行', () => {
     expect(checkPrice('equip', { 品质: '白色', 类型: '武器', 阶位: '一阶' }, '一阶', 50).ok).toBe(false);
+    expect(checkPrice('equip', { 品质: '绿色', 类型: '武器', 阶位: '一阶' }, '一阶', 50).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '红封', 类型: '武器', 阶位: '一阶' }, '一阶', 150).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '红解', 类型: '武器', 阶位: '一阶' }, '一阶', 3000).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '黑色', 类型: '武器', 阶位: '一阶' }, '一阶', 3300).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '黑色', 类型: '武器', 阶位: '一阶' }, '一阶', 3299).ok).toBe(false);
   });
-  // 银色 2026-09-23 放开：基准 = 同表紫色 × 10
-  it('银武一阶：参考[15000,30000] → 允许[7500,60000]', () => {
+  // UID 377667：紫/银/红解同档
+  it('银武一阶：同紫参考[6000,12000] → 允许[3000,24000]', () => {
     const w = { 品质: '银色', 类型: '武器', 阶位: '一阶' };
-    expect(checkPrice('equip', w, '一阶', 7500).ok).toBe(true);
-    expect(checkPrice('equip', w, '一阶', 60000).ok).toBe(true);
-    expect(checkPrice('equip', w, '一阶', 7499).ok).toBe(false);
-    expect(checkPrice('equip', w, '一阶', 60001).ok).toBe(false);
+    expect(checkPrice('equip', w, '一阶', 3000).ok).toBe(true);
+    expect(checkPrice('equip', w, '一阶', 24000).ok).toBe(true);
+    expect(checkPrice('equip', w, '一阶', 2999).ok).toBe(false);
+    expect(checkPrice('equip', w, '一阶', 24001).ok).toBe(false);
   });
-  it('银防具 [5000,40000] / 银饰品 [6000,50000]', () => {
-    expect(checkPrice('equip', { 品质: '银色', 类型: '防具', 阶位: '一阶' }, '一阶', 5000).ok).toBe(true);
-    expect(checkPrice('equip', { 品质: '银色', 类型: '防具', 阶位: '一阶' }, '一阶', 40000).ok).toBe(true);
-    expect(checkPrice('equip', { 品质: '银色', 类型: '饰品', 阶位: '一阶' }, '一阶', 6000).ok).toBe(true);
-    expect(checkPrice('equip', { 品质: '银色', 类型: '饰品', 阶位: '一阶' }, '一阶', 50000).ok).toBe(true);
-    expect(checkPrice('equip', { 品质: '银色', 类型: '饰品', 阶位: '一阶' }, '一阶', 5999).ok).toBe(false);
+  it('银防具 [2000,16000] / 银饰品 [2500,20000]', () => {
+    expect(checkPrice('equip', { 品质: '银色', 类型: '防具', 阶位: '一阶' }, '一阶', 2000).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '银色', 类型: '防具', 阶位: '一阶' }, '一阶', 16000).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '银色', 类型: '饰品', 阶位: '一阶' }, '一阶', 2500).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '银色', 类型: '饰品', 阶位: '一阶' }, '一阶', 20000).ok).toBe(true);
+    expect(checkPrice('equip', { 品质: '银色', 类型: '饰品', 阶位: '一阶' }, '一阶', 2499).ok).toBe(false);
   });
-  it('道具与武器同表：蓝品质一阶 = [50,400]', () => {
-    expect(checkPrice('goods', { 品质: '蓝色', 数量: 5, 阶位: '一阶' }, '一阶', 50).ok).toBe(true);
-    expect(checkPrice('goods', { 品质: '蓝色', 数量: 5, 阶位: '一阶' }, '一阶', 400).ok).toBe(true);
+  it('道具与武器同表：蓝品质一阶 = [200,1600]', () => {
+    expect(checkPrice('goods', { 品质: '蓝色', 数量: 5, 阶位: '一阶' }, '一阶', 200).ok).toBe(true);
+    expect(checkPrice('goods', { 品质: '蓝色', 数量: 5, 阶位: '一阶' }, '一阶', 1600).ok).toBe(true);
     expect(checkPrice('goods', { 品质: '蓝色', 数量: 5, 阶位: '一阶' }, '一阶', 15).ok).toBe(false);
   });
   it('道具缺品质/品质不可识别 → 拒绝（要求补全）；银色已放行', () => {
     expect(checkPrice('goods', { 数量: 5, 阶位: '一阶' }, '一阶', 100).ok).toBe(false);
     expect(checkPrice('goods', { 品质: '特殊', 数量: 5, 阶位: '一阶' }, '一阶', 100).ok).toBe(false);
-    expect(checkPrice('goods', { 品质: '银色', 数量: 5, 阶位: '一阶' }, '一阶', 7500).ok).toBe(true);
-    expect(checkPrice('goods', { 品质: '银色', 数量: 5, 阶位: '一阶' }, '一阶', 7499).ok).toBe(false);
+    expect(checkPrice('goods', { 品质: '银色', 数量: 5, 阶位: '一阶' }, '一阶', 3000).ok).toBe(true);
+    expect(checkPrice('goods', { 品质: '银色', 数量: 5, 阶位: '一阶' }, '一阶', 2999).ok).toBe(false);
   });
   it('白品质道具一阶 = [15,120]（弹药等便宜消耗品）', () => {
     const ammo = { 品质: '白色', 数量: 50, 阶位: '一阶' };
@@ -72,7 +77,14 @@ describe('checkPrice · 与前端同规则', () => {
 });
 
 describe('market/list · 上架与拒绝', () => {
-  it('真实装备 100 UP 上架成功，服务器认定 kind=equip', async () => {
+  it('六档蓝色超重盾强化10可正常上架，但超限和伪装盾不可', async () => {
+    const item = { ...披风.item, 名称:'巨盾',类型:'武器',描述:'【模板：超重型盾牌】',主属性:'CON',主属性加成:4,强化等级:10,装备防御:37,装备闪避:0 };
+    const status = async diff => (await worker.fetch(post('/market/list',{ ...披风,item:{...item,...diff},price:500 }),env())).status;
+    expect(await status({})).toBe(200);
+    expect(await status({装备防御:44})).toBe(400);
+    expect(await status({伤害骰:'2d6'})).toBe(400);
+  });
+  it('真实装备 300 UP 上架成功，服务器认定 kind=equip', async () => {
     const e = env();
     const res = await worker.fetch(post('/market/list', 披风), e);
     expect(res.status).toBe(200);
@@ -84,27 +96,63 @@ describe('market/list · 上架与拒绝', () => {
     expect(l.client).toBeUndefined(); // 不下发房主标识
   });
 
-  it('价格边界：25/300 可挂，24/301 拒', async () => {
+  it('价格边界：125/1200 可挂，124/1201 拒', async () => {
     const e = env();
     const probe = { ...披风, client: 'cProbe' };
-    expect((await worker.fetch(post('/market/list', { ...probe, price: 25 }), e)).status).toBe(200);
-    expect((await worker.fetch(post('/market/list', { ...probe, price: 300 }), e)).status).toBe(200);
-    expect((await worker.fetch(post('/market/list', { ...probe, price: 24 }), e)).status).toBe(400);
-    const res = await worker.fetch(post('/market/list', { ...probe, price: 301 }), e);
+    expect((await worker.fetch(post('/market/list', { ...probe, price: 125 }), e)).status).toBe(200);
+    expect((await worker.fetch(post('/market/list', { ...probe, price: 1200 }), e)).status).toBe(200);
+    expect((await worker.fetch(post('/market/list', { ...probe, price: 124 }), e)).status).toBe(400);
+    const res = await worker.fetch(post('/market/list', { ...probe, price: 1201 }), e);
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('200%');
   });
 
-  it('效果>3条 → 拒（结构问题，op 也不能放行）', async () => {
+  it('效果条目按品质破限上限拦截（结构问题，op 也不能放行）', async () => {
     const e = env();
-    const item = { ...披风.item, 效果: { a: '1', b: '2', c: '3', d: '4' } };
+    const item = { ...披风.item, 效果: { a: '1', b: '2', c: '3', d: '4' } }; // 蓝上限 3
     expect((await worker.fetch(post('/market/list', { ...披风, item }), e)).status).toBe(400);
     expect((await worker.fetch(post('/market/list', { ...披风, item, op: { tier: '超脱', rp: 1, up: 1 } }), e)).status).toBe(400);
+    // 金上限 4：4 条通过、5 条拒
+    const 金甲 = { ...披风, client: 'cGold', price: 1000, item: { ...披风.item, 品质: '金色', 效果: { a: '1', b: '2', c: '3', d: '4' } } };
+    expect((await worker.fetch(post('/market/list', 金甲), e)).status).toBe(200);
+    expect((await worker.fetch(post('/market/list', { ...金甲, item: { ...金甲.item, 效果: { a: '1', b: '2', c: '3', d: '4', e: '5' } } }), e)).status).toBe(400);
+    // 紫上限 5：5 条通过、6 条拒
+    const 紫甲 = { ...披风, client: 'cPurp', price: 4000, item: { ...披风.item, 品质: '紫色', 效果: { a: '1', b: '2', c: '3', d: '4', e: '5' } } };
+    expect((await worker.fetch(post('/market/list', 紫甲), e)).status).toBe(200);
+    expect((await worker.fetch(post('/market/list', { ...紫甲, item: { ...紫甲.item, 效果: { a: '1', b: '2', c: '3', d: '4', e: '5', f: '6' } } }), e)).status).toBe(400);
+  });
+
+  it('弓弩 d50、科技枪械伤害骰 0、黑装防闪上限 30、四阶红解强词条放行', async () => {
+    const e = env();
+    const 弓 = {
+      client: 'cBow', seller: '射手', tier: '一阶', kind: 'equip', price: 400,
+      item: { 名称: '长弓', 类型: '武器', 品质: '蓝色', 阶位: '一阶', 伤害骰: '3d50', 数量: 1, 效果: { 穿风: '射程+10m' } },
+      qty: 1,
+    };
+    expect((await worker.fetch(post('/market/list', 弓), e)).status).toBe(200);
+    const 枪 = {
+      client: 'cGun', seller: '技师', tier: '一阶', kind: 'equip', price: 400,
+      item: { 名称: '突击步枪', 类型: '武器', 品质: '蓝色', 阶位: '一阶', 伤害骰: 0, 数量: 1, 效果: { 稳定: '后坐力减半' } },
+      qty: 1,
+    };
+    expect((await worker.fetch(post('/market/list', 枪), e)).status).toBe(200);
+    const 黑甲 = {
+      client: 'cBlk', seller: '暗卫', tier: '一阶', kind: 'equip', price: 5000,
+      item: { 名称: '畸变堡垒甲', 类型: '防具', 品质: '黑色', 阶位: '一阶', 装备防御: 30, 数量: 1, 效果: { 坚壁: '减伤', 诅咒: 'HP-40%' } },
+      qty: 1,
+    };
+    expect((await worker.fetch(post('/market/list', 黑甲), e)).status).toBe(200);
+    const 四阶红解 = {
+      client: 'cRed', seller: '猎手', tier: '四阶', kind: 'equip', price: 96000,
+      item: { 名称: '嗜血斩', 类型: '武器', 品质: '红解', 阶位: '四阶', 伤害骰: '8d20', 数量: 1, 效果: { 处决: '对契约者必中1回合' } },
+      qty: 1,
+    };
+    expect((await worker.fetch(post('/market/list', 四阶红解), e)).status).toBe(200);
   });
 
   it('数值超模：未声明 op → 拒并提示超模费；声明 op → 放行且落库', async () => {
     const e = env();
-    const item = { ...披风.item, 主属性加成: 20 }; // 蓝·防具·一阶基准 0，容差 2 → 超模
+    const item = { ...披风.item, 主属性加成: 20 }; // 蓝·防具·一阶基准 1 → 超模
     const res = await worker.fetch(post('/market/list', { ...披风, client: 'cOp', item }), e);
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('超模');
@@ -129,9 +177,9 @@ describe('market/list · 上架与拒绝', () => {
     const e = env();
     // 装备谎称道具并按道具区间挂高价
     expect((await worker.fetch(post('/market/list', { ...披风, kind: 'goods', price: 2500 }), e)).status).toBe(400);
-    // 剥离属性字段、只留品质+类型 → 仍按装备定价
+    // 剥离属性字段、只留品质+类型 → 仍按装备定价（蓝武二阶上限 6400）
     const stripped = { 名称: '制式长刀', 品质: '蓝色', 类型: '武器', 阶位: '二阶' };
-    expect((await worker.fetch(post('/market/list', { ...披风, kind: 'goods', tier: '二阶', item: stripped, price: 5000 }), e)).status).toBe(400);
+    expect((await worker.fetch(post('/market/list', { ...披风, kind: 'goods', tier: '二阶', item: stripped, price: 7000 }), e)).status).toBe(400);
   });
 
   it('带装备字段但品质不可识别 → 拒', async () => {
@@ -157,12 +205,12 @@ describe('market/list · 上架与拒绝', () => {
     expect(await noQ.text()).toContain('品质');
   });
 
-  // ———— 银色 2026-09-23 放开售卖准入（全链路：上架 → 落库） ————
+  // ———— 银色：对齐 UID 377667 紫档 [3000,24000]（全链路：上架 → 落库） ————
   const 银武 = {
     client: 'cSilver', seller: '圣殿', tier: '一阶', kind: 'equip',
     item: {
       名称: '圣裁之刃', 类型: '武器', 品质: '银色', 阶位: '一阶', 数量: 1,
-      伤害骰: '2d20', 倍率: 2, 主属性: 'STR', 副属性: 'AGI', 主属性加成: 3, 副属性加成: 1,
+      伤害骰: '2d20', 倍率: 2, 主属性: 'STR', 副属性: 'AGI', 主属性加成: 4, 副属性加成: 2,
       装备防御: 0, 装备闪避: 0, 负重: 3, 强化等级: 0, 穿戴门槛: 'STR≥10',
       效果: { 圣裁: '对黑暗属性目标伤害提升。', 断罪: '暴击时附加圣焰。' },
       描述: '副本唯一的银装核心',
@@ -170,7 +218,7 @@ describe('market/list · 上架与拒绝', () => {
     qty: 1, price: 10000,
   };
 
-  it('银装可上架（紫×10 区间 [7500,60000] 内）', async () => {
+  it('银装可上架（对齐紫档区间 [3000,24000] 内）', async () => {
     const e = env();
     const res = await worker.fetch(post('/market/list', 银武), e);
     expect(res.status, await res.clone().text()).toBe(200);
@@ -181,13 +229,12 @@ describe('market/list · 上架与拒绝', () => {
     expect(l.item.品质).toBe('银色');
   });
 
-  it('银装低于下限被拒（7499），按紫装价（3000）更是被拒', async () => {
+  it('银装低于下限被拒（2999）', async () => {
     const e = env();
-    expect((await worker.fetch(post('/market/list', { ...银武, client: 'cS2', price: 7499 }), e)).status).toBe(400);
-    expect((await worker.fetch(post('/market/list', { ...银武, client: 'cS3', price: 3000 }), e)).status).toBe(400);
+    expect((await worker.fetch(post('/market/list', { ...银武, client: 'cS2', price: 2999 }), e)).status).toBe(400);
   });
 
-  it('银色道具可上架（走武器表同价）', async () => {
+  it('银色道具可上架（走武器表同价 [3000,24000]）', async () => {
     const e = env();
     const 银道具 = {
       client: 'cS4', seller: '圣殿', tier: '一阶', kind: 'goods',
@@ -195,7 +242,7 @@ describe('market/list · 上架与拒绝', () => {
       qty: 1, price: 8000,
     };
     expect((await worker.fetch(post('/market/list', 银道具), e)).status).toBe(200);
-    expect((await worker.fetch(post('/market/list', { ...银道具, client: 'cS5', price: 7499 }), e)).status).toBe(400);
+    expect((await worker.fetch(post('/market/list', { ...银道具, client: 'cS5', price: 2999 }), e)).status).toBe(400);
   });
 });
 
@@ -208,7 +255,7 @@ describe('market · 购买/出售记录/货款/下架', () => {
     expect((await worker.fetch(post('/market/buy', { id, buyer: '测试丙', client: 'c3' }), e)).status).toBe(404); // 已售
 
     const mine = await (await worker.fetch(get('/market/mine?client=c1'), e)).json();
-    expect(mine.pending).toBe(100);
+    expect(mine.pending).toBe(300);
     expect(mine.listings.length).toBe(0);
 
     const sold = await (await worker.fetch(get('/market/sales?client=c1'), e)).json();
@@ -216,10 +263,10 @@ describe('market · 购买/出售记录/货款/下架', () => {
     expect(sold.sales[0].buyer).toBe('测试乙');
     expect(sold.sales[0].item.名称).toBe('夜翼披风');
     expect(sold.sales[0].qty).toBe(1);
-    expect(sold.sales[0].price).toBe(100);
+    expect(sold.sales[0].price).toBe(300);
 
     // 领取后清零，再领为 0
-    expect((await (await worker.fetch(post('/market/collect', { client: 'c1' }), e)).json()).gained).toBe(100);
+    expect((await (await worker.fetch(post('/market/collect', { client: 'c1' }), e)).json()).gained).toBe(300);
     expect((await (await worker.fetch(post('/market/collect', { client: 'c1' }), e)).json()).gained).toBe(0);
   });
 
@@ -823,9 +870,9 @@ describe('超脱阶位 · 服务端支持', () => {
   };
 
   it('阶位解析：超脱 → 系数 500（一阶 × 500）', () => {
-    // 银武（同表紫 ×10）一阶基准 [15000,30000]；超脱 → ×500 → 参考 [7,500,000, 15,000,000]
+    // 银武（UID 377667 同紫档）一阶基准 [6000,12000]；超脱 → ×500 → 参考 [3,000,000, 6,000,000]
     const r = checkPrice('equip', { 品质: '银色', 类型: '武器', 阶位: '超脱阶' }, '一阶', 4_000_000);
-    expect(r.min).toBe(3_750_000); // 7,500,000 × 50%
+    expect(r.min).toBe(1_500_000); // 3,000,000 × 50%
     expect(r.ok).toBe(true);
   });
 
@@ -849,7 +896,7 @@ describe('超脱阶位 · 服务端支持', () => {
     expect(browse.listings.find(x => x.id === id).op).toBeUndefined();
   });
 
-  it('装备效果 4 条仍被拒（结构铁律对超脱同样生效）', async () => {
+  it('银装效果 6 条仍被拒（品质破限结构铁律对超脱同样生效）', async () => {
     const env = { MARKET_DB: makeFakeD1(), WELFARE_KEY: 'secret' };
     const 装备 = {
       ...汤姆卡,
@@ -857,7 +904,7 @@ describe('超脱阶位 · 服务端支持', () => {
       item: {
         ...汤姆卡.item,
         名称: '超脱试作兵器', 类型: '武器', 伤害骰: '2d20', 倍率: 2, 负重: 3, 强化等级: 0,
-        效果: { a: '1', b: '2', c: '3', d: '4' },
+        效果: { a: '1', b: '2', c: '3', d: '4', e: '5', f: '6' },
       },
     };
     const res = await call(env, '/market/list', postJson({ ...装备, opsKey: 'secret' }));

@@ -21,12 +21,12 @@ const post = (path, body) =>
   });
 const get = path => new Request('https://test.local' + path);
 
-/** 上架弹药 ×100、单价 50 UP（蓝色道具按武器基准 [100,200]，一阶区间 = 50~400） */
+/** 上架弹药 ×100、单价 50 UP（绿色道具按 UID 377667 武器基准 [100,200]，一阶区间 = 50~400） */
 async function 挂弹药(e, over = {}) {
   const res = await worker.fetch(
     post('/market/list', {
       client: 'seller-c', seller: '军火商', tier: '一阶', kind: 'goods',
-      item: { 名称: '步枪弹', 数量: 100, 品质: '蓝色', 阶位: '一阶', 描述: '制式弹药' },
+      item: { 名称: '步枪弹', 数量: 100, 品质: '绿色', 阶位: '一阶', 描述: '制式弹药' },
       qty: 100, price: 50,
       ...over,
     }),
@@ -95,7 +95,7 @@ describe('部分购买 · 扣减与记账', () => {
       post('/market/list', {
         client: 'seller-c', seller: '铁匠', tier: '一阶', kind: 'equip',
         item: {
-          名称: '制式短剑', 类型: '武器', 品质: '蓝色', 阶位: '一阶', 数量: 3,
+          名称: '制式短剑', 类型: '武器', 品质: '绿色', 阶位: '一阶', 数量: 3,
           伤害骰: 'd8', 效果: { 锋利: '伤害+1。' },
         },
         qty: 3, price: 100,

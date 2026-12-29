@@ -43,25 +43,25 @@ describe('computeLiquidation 瀑布顺序', () => {
         cash: 0,
         debt: 50,
         bag: {
-          贵装备: { qty: 1, 品质: '金色', 类型: '武器', 阶位: '一阶' }, // 600
+          贵装备: { qty: 1, 品质: '金色', 类型: '武器', 阶位: '一阶' }, // 2250（UID 377667 中值）
           便宜药: { qty: 1, 品质: '白色', 类型: '消耗品', 阶位: '一阶' }, // 45
         },
       }),
     );
-    // 45 不够 50 → 再卖贵的 600；总共 645，剩余债务 0，溢出 595 退回现金
+    // 45 不够 50 → 再卖贵的 2250；总共 2295，剩余债务 0，溢出 2245 退回现金
     expect(r.removedBag).toEqual(['便宜药', '贵装备']);
     expect(r.remainingDebt).toBe(0);
-    expect(r.returnCash).toBe(645 - 50);
+    expect(r.returnCash).toBe(2295 - 50);
   });
   it('背包卖完才动装备，装备卖完才动技能，依此类推', () => {
     const r = computeLiquidation(
       baseInput({
         debt: 100000, // 全都得卖
         bag: { 药: { qty: 2, 品质: '白色', 阶位: '一阶' } }, // 45×2=90
-        equipment: { 主武器: { qty: 1, 名称: '蓝剑', 品质: '蓝色', 类型: '武器', 阶位: '一阶' } }, // 150
+        equipment: { 主武器: { qty: 1, 名称: '蓝剑', 品质: '蓝色', 类型: '武器', 阶位: '一阶' } }, // 600
         skills: { 火球术: { 品质: '白色' } }, // 45×玩家阶位²
-        job: { 稀有度: '金色职业' }, // 600
-        bloodline: { 品质: '蓝色' }, // 150
+        job: { 稀有度: '金色职业' }, // 2250
+        bloodline: { 品质: '蓝色' }, // 600
         talent: { 品质: '白色' }, // 45
       }),
     );
@@ -74,12 +74,12 @@ describe('computeLiquidation 瀑布顺序', () => {
     expect(r.clearJob).toBe(true);
     expect(r.clearBloodline).toBe(true);
     expect(r.clearTalent).toBe(true);
-    // 90+150+45+600+150+45 = 1080 << 100000 → 剩余债务继续背
-    expect(r.remainingDebt).toBe(100000 - 1080);
+    // 90+600+45+2250+600+45 = 3630 << 100000 → 剩余债务继续背
+    expect(r.remainingDebt).toBe(100000 - 3630);
   });
   it('职业稀有度解析：金色职业 → 金色', () => {
-    const r = computeLiquidation(baseInput({ debt: 600, job: { 稀有度: '金色职业' } }));
-    expect(r.steps.find(s => s.category === '职业')?.proceeds).toBe(600);
+    const r = computeLiquidation(baseInput({ debt: 2250, job: { 稀有度: '金色职业' } }));
+    expect(r.steps.find(s => s.category === '职业')?.proceeds).toBe(2250);
     expect(r.remainingDebt).toBe(0);
   });
   it('数量 ≤0 的背包条目跳过；装备槽为「无」跳过', () => {

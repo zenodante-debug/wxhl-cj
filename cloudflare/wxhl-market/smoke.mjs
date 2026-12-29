@@ -14,7 +14,7 @@ function check(name, cond, extra = '') {
   else { fail++; console.log('  ❌', name, extra); }
 }
 
-/** 真实存档：夜翼披风（蓝·防具·一阶 → 参考[50,150] → 允许[25,300]） */
+/** 真实存档：夜翼披风（蓝·防具·一阶 → UID 377667 参考[250,600] → 允许[125,1200]） */
 const 披风 = {
   client: 'c1', seller: '测试甲', tier: '一阶', kind: 'equip',
   item: {
@@ -24,7 +24,7 @@ const 披风 = {
     效果: { 夜幕隐匿: '微光环境下潜行判定+2。', 滞空滑翔: '坠落伤害减半。' },
     描述: '血族羽翼披肩', 数量: 1,
   },
-  qty: 1, price: 100,
+  qty: 1, price: 300,
 };
 
 console.log('\n=== 1. 上架（真实存档装备） ===');
@@ -50,28 +50,28 @@ check('按 武器 筛不到', (await r.json()).listings.length === 0);
 console.log('=== 4. 价格区间（参考价 50%~200%）===');
 // 用独立探测 client，避免污染 c1 的挂单列表（第 7 段要断言"已售出不在我的挂单里"）
 const 探测 = { ...披风, client: 'cProbe' };
-r = await call(post('/market/list', { ...探测, price: 25 }));
-check('下限 25（=50×50%）可挂', r.status === 200, await r.clone().text());
-r = await call(post('/market/list', { ...探测, price: 301 }));
-check('超上限 301（>150×200%）拒', r.status === 400, await r.clone().text());
-r = await call(post('/market/list', { ...探测, price: 24 }));
-check('低于下限 24 拒', r.status === 400);
-r = await call(post('/market/list', { ...探测, price: 300 }));
-check('上限 300 可挂', r.status === 200);
+r = await call(post('/market/list', { ...探测, price: 125 }));
+check('下限 125（=250×50%）可挂', r.status === 200, await r.clone().text());
+r = await call(post('/market/list', { ...探测, price: 1201 }));
+check('超上限 1201（>600×200%）拒', r.status === 400, await r.clone().text());
+r = await call(post('/market/list', { ...探测, price: 124 }));
+check('低于下限 124 拒', r.status === 400);
+r = await call(post('/market/list', { ...探测, price: 1200 }));
+check('上限 1200 可挂', r.status === 200);
 
 console.log('=== 5. 规则拒绝与超模收费路径 ===');
 r = await call(post('/market/list', { ...披风, item: { ...披风.item, 效果: { a: '1', b: '2', c: '3', d: '4' } } }));
-check('效果>3条拒（结构问题，不可收费放行）', r.status === 400, await r.clone().text());
+check('蓝装效果>3条拒（结构问题，不可收费放行）', r.status === 400, await r.clone().text());
 const 超模披风 = { ...披风, client: 'cOp', item: { ...披风.item, 主属性加成: 20 } };
 r = await call(post('/market/list', 超模披风));
 check('数值超模但未声明 op → 拒并提示需付超模费', r.status === 400 && (await r.clone().text()).includes('超模'));
-r = await call(post('/market/list', { ...超模披风, price: 100, op: { tier: '超脱', rp: 2250, up: 2250000 } }));
+r = await call(post('/market/list', { ...超模披风, price: 300, op: { tier: '超脱', rp: 2250, up: 2250000 } }));
 check('带 op 声明 → 可上架（收费放行）', r.status === 200, await r.clone().text());
 r = await call(post('/market/list', { ...超模披风, op: { tier: '不存在', rp: 1, up: 1 } }));
 check('op.tier 非法 → 拒', r.status === 400);
 r = await call(post('/market/list', { ...披风, kind: 'goods', price: 2500 }));
 check('伪装道具绕价仍拒', r.status === 400);
-r = await call(post('/market/list', { ...披风, item: { 名称: '制式长刀', 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, tier: '二阶', price: 5000 }));
+r = await call(post('/market/list', { ...披风, item: { 名称: '制式长刀', 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, tier: '二阶', price: 7000 }));
 check('剥离字段伪装道具仍拒', r.status === 400);
 
 console.log('=== 6. 购买（含买家名记录）===');
@@ -85,15 +85,15 @@ check('重复购买 404', r.status === 404);
 console.log('=== 7. 货款与出售记录 ===');
 r = await call(get('/market/mine?client=c1'));
 j = await r.json();
-check('卖家挂账 100', j.pending === 100, JSON.stringify(j).slice(0, 120));
+check('卖家挂账 300', j.pending === 300, JSON.stringify(j).slice(0, 120));
 check('已售出不在我的挂单里', j.listings.length === 0);
 r = await call(get('/market/sales?client=c1'));
 j = await r.json();
 check('出售记录有 1 条', j.sales.length === 1, JSON.stringify(j).slice(0, 200));
 check('出售记录含买家名', j.sales[0]?.buyer === '测试乙');
-check('出售记录含物品与总价信息', j.sales[0]?.item?.名称 === '夜翼披风' && j.sales[0]?.qty === 1 && j.sales[0]?.price === 100);
+check('出售记录含物品与总价信息', j.sales[0]?.item?.名称 === '夜翼披风' && j.sales[0]?.qty === 1 && j.sales[0]?.price === 300);
 r = await call(post('/market/collect', { client: 'c1' }));
-check('领取 100', (await r.json()).gained === 100);
+check('领取 300', (await r.json()).gained === 300);
 r = await call(post('/market/collect', { client: 'c1' }));
 check('再领为 0', (await r.json()).gained === 0);
 
@@ -114,10 +114,10 @@ check('缺品质的道具 → 拒（要求补全）', r.status === 400, await r.
 r = await call(post('/market/list', {
   client: 'c9', seller: '测试甲', tier: '一阶', kind: 'goods',
   item: { 名称: '蓝色药剂', 品质: '蓝色', 阶位: '一阶', 描述: 'x', 数量: 5 },
-  qty: 5, price: 50,
+  qty: 5, price: 200,
 }));
 const potion = await r.json();
-check('蓝品质道具 50 UP 可挂', r.status === 200, JSON.stringify(potion));
+check('蓝品质道具 200 UP 可挂', r.status === 200, JSON.stringify(potion));
 r = await call(post('/market/list', {
   client: 'c9', seller: '测试甲', tier: '一阶', kind: 'goods',
   item: { 名称: '蓝色药剂', 品质: '蓝色', 阶位: '一阶', 描述: 'x', 数量: 5 },
@@ -136,21 +136,21 @@ check('部分购买 2/5 → 200 且回 bought=2', r.status === 200 && j.bought =
 r = await call(get('/market/listings'));
 check('部分购买后挂单剩 3 件', (await r.json()).listings.find(x => x.id === potion.id)?.qty === 3);
 r = await call(get('/market/mine?client=c9'));
-check('货款按买走数量累计（750 + 50×2 = 850）', (await r.json()).pending === 850);
+check('货款按买走数量累计（750 + 200×2 = 1150）', (await r.json()).pending === 1150);
 
 r = await call(post('/market/buy', { id: potion.id, buyer: '测试戊', client: 'c5', qty: 99 }));
 check('买超过剩余 → 409（并发仲裁）', r.status === 409, await r.clone().text());
 r = await call(get('/market/listings'));
 check('被拒后数量不动（仍 3 件）', (await r.json()).listings.find(x => x.id === potion.id)?.qty === 3);
 r = await call(get('/market/mine?client=c9'));
-check('被拒后货款也不动（仍 850）', (await r.json()).pending === 850);
+check('被拒后货款也不动（仍 1150）', (await r.json()).pending === 1150);
 
 r = await call(post('/market/buy', { id: potion.id, buyer: '测试戊', client: 'c5', qty: 3 }));
 check('买光剩余 3 件 → 200', r.status === 200);
 r = await call(get('/market/listings'));
 check('卖光后挂单消失', !(await r.json()).listings.some(x => x.id === potion.id));
 r = await call(get('/market/mine?client=c9'));
-check('货款 = 750+100+150 = 1000', (await r.json()).pending === 1000);
+check('货款 = 750+400+600 = 1750', (await r.json()).pending === 1750);
 r = await call(get('/market/sales?client=c9'));
 check(
   '同一挂单两笔成交各自留记录，不互相覆盖',
@@ -197,21 +197,21 @@ r = await call(post('/market/buy', { id: coupon.id, buyer: '测试乙', client: 
 check('0 UP 可被购买', r.status === 200);
 
 console.log('=== 11. 纯函数 checkPrice 抽查 ===');
-check('蓝武二阶 参考[400,800] → 允许[200,1600]',
-  checkPrice('equip', { 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, '一阶', 200).ok &&
-  checkPrice('equip', { 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, '一阶', 1600).ok &&
-  !checkPrice('equip', { 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, '一阶', 199).ok);
+check('蓝武二阶 参考[1600,3200] → 允许[800,6400]',
+  checkPrice('equip', { 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, '一阶', 800).ok &&
+  checkPrice('equip', { 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, '一阶', 6400).ok &&
+  !checkPrice('equip', { 品质: '蓝色', 类型: '武器', 阶位: '二阶' }, '一阶', 799).ok);
 check('白装拒绝（回廊不收录）', !checkPrice('equip', { 品质: '白色', 类型: '武器', 阶位: '一阶' }, '一阶', 50).ok);
-// 银色 2026-09-23 放开：基准价 = 同表紫色 × 10 → 一阶银武器参考[15000,30000]，允许[7500,60000]
+// UID 377667：紫/银/红解同档 → 一阶银武器参考[6000,12000]，允许[3000,24000]
 const 银武 = { 品质: '银色', 类型: '武器', 阶位: '一阶' };
-check('银装放行：一阶 [7500,60000]',
-  checkPrice('equip', 银武, '一阶', 7500).ok &&
-  checkPrice('equip', 银武, '一阶', 60000).ok &&
-  !checkPrice('equip', 银武, '一阶', 7499).ok &&
-  !checkPrice('equip', 银武, '一阶', 60001).ok);
+check('银装放行：一阶 [3000,24000]',
+  checkPrice('equip', 银武, '一阶', 3000).ok &&
+  checkPrice('equip', 银武, '一阶', 24000).ok &&
+  !checkPrice('equip', 银武, '一阶', 2999).ok &&
+  !checkPrice('equip', 银武, '一阶', 24001).ok);
 check('银色道具走武器表（同银武器价）',
-  checkPrice('goods', { 品质: '银色', 阶位: '一阶', 数量: 1 }, '一阶', 7500).ok &&
-  !checkPrice('goods', { 品质: '银色', 阶位: '一阶', 数量: 1 }, '一阶', 7499).ok);
+  checkPrice('goods', { 品质: '银色', 阶位: '一阶', 数量: 1 }, '一阶', 3000).ok &&
+  !checkPrice('goods', { 品质: '银色', 阶位: '一阶', 数量: 1 }, '一阶', 2999).ok);
 check('道具缺品质拒绝', !checkPrice('goods', { 数量: 5, 阶位: '一阶' }, '一阶', 100).ok);
 
 console.log('=== 12. 工坊订单全流程（发布→接单→交付→验收→双方领取→删行）===');
