@@ -1,0 +1,45 @@
+@import 'tailwindcss';
+
+html,
+body {
+  height: 100%;
+}
+
+/* ---- markdown 渲染内容样式（v-html 内容吃不到 scoped 样式） ---- */
+
+.md-tagline {
+  display: inline-block;
+  background: #ccff00;
+  border: 2px solid #000;
+  font-weight: 900;
+  padding: 0 8px;
+  margin: 4px 0;
+}
+
+.tbl-wrap {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.tbl-wrap table {
+  border-collapse: collapse;
+  font-size: 0.85em;
+}
+
+.tbl-wrap th,
+.tbl-wrap td {
+  border: 2px solid #000;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.tbl-wrap th {
+  background: #000;
+  color: #fff;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.tbl-wrap tbody tr:nth-child(even) td {
+  background: #f2f2f2;
+}

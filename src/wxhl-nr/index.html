@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>无限回廊 · Infinite Corridor</title>
+  <!-- 本项目产物是酒馆正则内嵌 HTML，运行在消息楼层 iframe（宿主无 Vue 全局），
+       vendor 必须随页面加载；webpack externals 已把 vue/vue-router/jquery 映射为全局变量，
+       URL 与原捏人正则一致（wxhl-001 同款先例） -->
+  <script src="https://testingcf.jsdelivr.net/npm/jquery"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://unpkg.com/vue-router@4/dist/vue-router.global.prod.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+    "id": "8105c384-bd73-4004-9799-382aa9a8fde7",
+    "scriptName": "捏人界面",
+    "findRegex": "<捏人233>",
+    "replaceString": "__PACKED_HTML__",
+    "trimStrings": [],
+    "placement": [
+        2
+    ],
+    "disabled": false,
+    "markdownOnly": true,
+    "promptOnly": false,
+    "runOnEdit": true,
+    "substituteRegex": 0,
+    "minDepth": null,
+    "maxDepth": null
+}
