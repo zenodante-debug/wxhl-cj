@@ -11,6 +11,7 @@ pnpm-debug.log*
 
 auto-imports.d.ts
 components.d.ts
+<<<<<<< HEAD
 
 # 自由市场运营密钥（本地存放，勿提交）
 cloudflare/wxhl-market/.welfare-key.txt
@@ -37,3 +38,5 @@ dist/前端界面示例/
 dist/脚本示例/
 dist/角色卡示例/
 dist/流式楼层界面示例/
+=======
+>>>>>>> a988a062b7e9a93a77c722da94943cbf298b438b
