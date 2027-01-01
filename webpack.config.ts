@@ -59,10 +59,13 @@ function glob_script_files() {
       const file_dirname = path.dirname(file);
       for (const [index, result] of results.entries()) {
         const result_dirname = path.dirname(result);
+<<<<<<< HEAD
         // 顶层 src/ 或 示例/ 不应遮蔽其子目录中的独立项目
         if (result_dirname === 'src' || result_dirname === '示例') {
           continue;
         }
+=======
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
         const common = common_path(result_dirname, file_dirname);
         if (common === result_dirname) {
           return;
@@ -78,12 +81,18 @@ function glob_script_files() {
   return results;
 }
 
+<<<<<<< HEAD
 // 单独交付指定项目（WXHL_PHONE_ONLY=1 或 WXHL_ONLY=wxhl-nr）时，只写入对应 dist，跳过全库同步、schema 和类型文件生成。
 const onlyTarget = process.env.WXHL_ONLY?.trim() || (process.env.WXHL_PHONE_ONLY === '1' ? 'wxhl-003' : '');
 const singleEntryOnly = onlyTarget !== '';
 const config: Config = {
   port: 6621,
   entries: (singleEntryOnly ? [path.join('src', onlyTarget, 'index.ts')] : glob_script_files()).map(parse_entry),
+=======
+const config: Config = {
+  port: 6621,
+  entries: glob_script_files().map(parse_entry),
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
 };
 
 let io: Server;
@@ -189,6 +198,7 @@ function tavern_sync(compiler: webpack.Compiler) {
   });
 }
 
+<<<<<<< HEAD
 /** 脚本项目目录下的 CDN 加载器/手机端兼容补丁外壳文件, 存在时自动注入构建产物首尾 */
 interface WxhlWrapper {
   prelude?: string;
@@ -245,12 +255,17 @@ function cssLoader(mode: string) {
   return { loader: 'css-loader', options: { url: false, ...(mode === 'production' && { sourceMap: false }) } };
 }
 
+=======
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
 function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Configuration {
   const should_obfuscate = fs
     .readFileSync(path.join(import.meta.dirname, entry.script), 'utf-8')
     .includes('@obfuscate');
   const script_filepath = path.parse(entry.script);
+<<<<<<< HEAD
   const wrapper = find_wxhl_wrapper(entry);
+=======
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
 
   return (_env, argv) => ({
     experiments: {
@@ -416,7 +431,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.vue\.s(a|c)ss$/,
                     use: [
                       { loader: 'vue-style-loader', options: { ssrId: true } },
+<<<<<<< HEAD
                       cssLoader(argv.mode),
+=======
+                      { loader: 'css-loader', options: { url: false } },
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
                       'postcss-loader',
                       'sass-loader',
                     ],
@@ -426,7 +445,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.vue\.css$/,
                     use: [
                       { loader: 'vue-style-loader', options: { ssrId: true } },
+<<<<<<< HEAD
                       cssLoader(argv.mode),
+=======
+                      { loader: 'css-loader', options: { url: false } },
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
                       'postcss-loader',
                     ],
                     exclude: /node_modules/,
@@ -435,7 +458,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.s(a|c)ss$/,
                     use: [
                       'style-loader',
+<<<<<<< HEAD
                       cssLoader(argv.mode),
+=======
+                      { loader: 'css-loader', options: { url: false } },
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
                       'postcss-loader',
                       'sass-loader',
                     ],
@@ -443,7 +470,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                   },
                   {
                     test: /\.css$/,
+<<<<<<< HEAD
                     use: ['style-loader', cssLoader(argv.mode), 'postcss-loader'],
+=======
+                    use: ['style-loader', { loader: 'css-loader', options: { url: false } }, 'postcss-loader'],
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
                     exclude: /node_modules/,
                   },
                 ] as any[])
@@ -452,7 +483,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.s(a|c)ss$/,
                     use: [
                       MiniCssExtractPlugin.loader,
+<<<<<<< HEAD
                       cssLoader(argv.mode),
+=======
+                      { loader: 'css-loader', options: { url: false } },
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
                       'postcss-loader',
                       'sass-loader',
                     ],
@@ -462,7 +497,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
                     test: /\.css$/,
                     use: [
                       MiniCssExtractPlugin.loader,
+<<<<<<< HEAD
                       cssLoader(argv.mode),
+=======
+                      { loader: 'css-loader', options: { url: false } },
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
                       'postcss-loader',
                     ],
                     exclude: /node_modules/,
@@ -502,10 +541,18 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
     )
       .concat(
         { apply: watch_tavern_helper },
+<<<<<<< HEAD
         ...(singleEntryOnly ? [] : [{ apply: schema_dump }, { apply: tavern_sync }]),
         new VueLoaderPlugin(),
         unpluginAutoImport({
           dts: !singleEntryOnly,
+=======
+        { apply: schema_dump },
+        { apply: tavern_sync },
+        new VueLoaderPlugin(),
+        unpluginAutoImport({
+          dts: true,
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
           dtsMode: 'overwrite',
           imports: [
             'vue',
@@ -519,7 +566,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
           ],
         }),
         unpluginVueComponents({
+<<<<<<< HEAD
           dts: !singleEntryOnly,
+=======
+          dts: true,
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
           syncMode: 'overwrite',
           // globs: ['src/panel/component/*.vue'],
           resolvers: [VueUseComponentsResolver(), VueUseDirectiveResolver()],
@@ -529,8 +580,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
           __VUE_OPTIONS_API__: false,
           __VUE_PROD_DEVTOOLS__: process.env.CI !== 'true',
           __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+<<<<<<< HEAD
           // 构建时间戳烙进产物：脚本加载时打印，一眼看出玩家装的是不是最新包
           __WXHL_BUILD__: JSON.stringify(new Date().toISOString()),
+=======
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
         }),
       )
       .concat(
@@ -546,8 +600,12 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
               }),
             ]
           : [],
+<<<<<<< HEAD
       )
       .concat(wrapper.prelude !== undefined || wrapper.patch !== undefined ? [{ apply: wxhl_wrapper(wrapper) }] : []),
+=======
+      ),
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
     optimization: {
       minimize: true,
       minimizer: [
@@ -605,12 +663,15 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
         return callback();
       }
 
+<<<<<<< HEAD
       // CDN 加载器外壳存在时, pinia/klona 由外壳在运行时经多 CDN 回退加载后填充到全局变量,
       // vue 仍复用酒馆页面已有的 Vue 全局对象 (外壳会在缺失时从 CDN 加载并补上)
       if (wrapper.prelude !== undefined && (request === 'pinia' || request === 'klona')) {
         return callback(null, 'var __wxhl' + (request === 'pinia' ? 'Pinia' : 'Klona'));
       }
 
+=======
+>>>>>>> 1fc398d400a93cfc86730cdf39734003d3570947
       if (
         ['vue', 'vue-router'].every(key => request !== key) &&
         ['pixi', 'react', 'vue'].some(key => request.includes(key))
